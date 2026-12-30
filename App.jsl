@@ -1,0 +1,271 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { supabase, isRecoveryLink, linkError } from "./supabase";
+import { Heart, MessageCircle, Send, PlusSquare, Compass, Home, UserRound, Search, Bell, Bookmark, MoreHorizontal, ImagePlus, LogOut, Menu, X, Play, Camera } from "lucide-react";
+
+const MEDIA_TYPES = {"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","video/mp4":"mp4","video/webm":"webm","video/quicktime":"mov"};
+const isVideo = url => /\.(mp4|webm|mov)($|\?)/i.test(url||"");
+
+const mediaPath = url => (url||"").split("/storage/v1/object/public/post-media/")[1];
+
+function Profile({session,userId,posts,onChanged,onCreate,onSignOut,setNotice,onAvatar,onBack,onMessage}){
+  const me=session.user.id, uid=userId||me, own=uid===me;
+  const [following,setFollowing]=useState(false);
+  const [info,setInfo]=useState(null), [form,setForm]=useState(null), [busy,setBusy]=useState(false), [open,setOpen]=useState(null), [confirmDelete,setConfirmDelete]=useState(false);
+  const [counts,setCounts]=useState({followers:0,following:0}), [view,setView]=useState("all");
+  const mine=posts.filter(p=>p.user_id===uid);
+  async function load(){const {data,error}=await supabase.from("profiles").select("*").eq("id",uid).single(); if(error)setNotice(error.message); else {setInfo(data); if(own)onAvatar(data.avatar_url);}}
+  async function loadFollowing(){ if(own)return; const {data}=await supabase.from("follows").select("follower_id").eq("follower_id",me).eq("following_id",uid); setFollowing(!!data?.length); }
+  async function toggleFollow(){ if(busy)return; setBusy(true); const {error}=following?await supabase.from("follows").delete().eq("follower_id",me).eq("following_id",uid):await supabase.from("follows").insert({follower_id:me,following_id:uid}); if(error&&error.code!=="23505")setNotice(error.message); await loadFollowing(); await loadCounts(); setBusy(false); }
+  async function loadCounts(){const count=col=>supabase.from("follows").select("*",{count:"exact",head:true}).eq(col,uid); const [a,b]=await Promise.all([count("following_id"),count("follower_id")]); setCounts({followers:a.count||0,following:b.count||0});}
+  async function share(){const text=`I am @${info.username} on Q. Join me: ${window.location.origin}`; try{ if(navigator.share)await navigator.share({text}); else {await navigator.clipboard.writeText(text); setNotice("Invite copied. Paste it to a friend.");} }catch(e){ if(e.name!=="AbortError")setNotice(text); }}
+  useEffect(()=>{load();loadCounts();loadFollowing();},[uid]);
+  async function save(e){
+    e.preventDefault(); if(busy)return;
+    const username=form.username.trim().toLowerCase();
+    if(!/^[a-z0-9_.]{3,30}$/.test(username)){setNotice("Username: 3-30 characters, only a-z, 0-9, _ and .");return;}
+    setBusy(true);
+    const {error}=await supabase.from("profiles").update({username,display_name:form.display_name.trim(),bio:form.bio.trim()}).eq("id",uid);
+    setBusy(false);
+    if(error){setNotice(error.code==="23505"?"This username is already taken.":error.message);return;}
+    setForm(null); await load(); await onChanged(); setNotice("Profile saved.");
+  }
+  async function changePhoto(e){
+    const f=e.target.files?.[0]; e.target.value=""; if(!f||busy)return;
+    if(!f.type.startsWith("image/")||!MEDIA_TYPES[f.type]){setNotice("Choose a JPG, PNG, WEBP or GIF photo.");return;}
+    if(f.size>5*1024*1024){setNotice("Profile photo must be 5 MB or smaller.");return;}
+    setBusy(true);
+    try{
+      const path=`${uid}/avatar-${Date.now()}.${MEDIA_TYPES[f.type]}`;
+      const up=await supabase.storage.from("post-media").upload(path,f,{contentType:f.type});
+      if(up.error){setNotice(up.error.message);return;}
+      const avatar_url=supabase.storage.from("post-media").getPublicUrl(path).data.publicUrl;
+      const {error}=await supabase.from("profiles").update({avatar_url}).eq("id",uid);
+      if(error){setNotice(error.message);return;}
+      const old=mediaPath(info.avatar_url); if(old)await supabase.storage.from("post-media").remove([old]);
+      await load(); await onChanged(); setNotice("Photo updated.");
+    } finally { setBusy(false); }
+  }
+  async function removePost(){
+    if(busy)return; setBusy(true);
+    try{
+      const {error}=await supabase.from("posts").delete().eq("id",open.id);
+      if(error){setNotice(error.message);return;}
+      const path=mediaPath(open.image); if(path)await supabase.storage.from("post-media").remove([path]);
+      setOpen(null); await onChanged(); setNotice("Post deleted.");
+    } finally { setBusy(false); }
+  }
+  const shown=view==="video"?mine.filter(p=>isVideo(p.image)):mine;
+  if(!info) return <div className="empty">Loading profile...</div>;
+  const field={width:"100%",padding:12,margin:"6px 0",background:"#101014",border:"1px solid #383840",borderRadius:8,color:"white"};
+  const soft={background:"#1b1b20",borderRadius:9,padding:"10px 14px",fontWeight:700};
+  return <section style={{maxWidth:620,margin:"0 auto"}}>
+    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}><b style={{fontSize:20}}>{own?"":<button onClick={onBack} style={{marginRight:12}}>←</button>}{info.username}</b>{own&&<button onClick={onSignOut} aria-label="Log out" title="Log out"><LogOut size={22}/></button>}</div>
+    <div style={{display:"flex",gap:16,alignItems:"center"}}>
+      <label style={{cursor:own?"pointer":"default",position:"relative",flexShrink:0}}>
+        <div style={{width:92,height:92,borderRadius:"50%",padding:3,background:"linear-gradient(135deg,#8b5cf6,#c084fc)"}}><div style={{width:"100%",height:"100%",borderRadius:"50%",overflow:"hidden",background:"#27272f",border:"3px solid #09090b",display:"grid",placeItems:"center",fontSize:30}}>{info.avatar_url?<img src={info.avatar_url} alt="Profile" style={{width:"100%",height:"100%",objectFit:"cover"}}/>:(info.username?.[0]||"Q").toUpperCase()}</div></div>
+        {own&&<>
+        <span style={{position:"absolute",right:0,bottom:0,width:26,height:26,borderRadius:"50%",background:"#b78cff",color:"#100b18",border:"3px solid #09090b",display:"grid",placeItems:"center",fontWeight:800}}>{busy?"…":"+"}</span>
+        <input type="file" accept="image/*" onChange={changePhoto} style={{display:"none"}}/>
+        </>}
+      </label>
+      <div style={{flex:1,minWidth:0}}><b>{info.display_name||info.username}</b><div style={{display:"flex",justifyContent:"space-between",marginTop:8}}>{[[mine.length,"posts"],[counts.followers,"followers"],[counts.following,"following"]].map(([n,l])=><div key={l}><b style={{fontSize:18}}>{n}</b><div style={{fontSize:13}}>{l}</div></div>)}</div></div>
+    </div>
+    {info.bio&&<p style={{whiteSpace:"pre-wrap",margin:"12px 0 0"}}>{info.bio}</p>}
+    {!own?<div style={{display:"flex",gap:8,alignItems:"center"}}><div style={{flex:1}}><button className={following?"full":"primary full"} style={following?{...soft,margin:"14px 0"}:{margin:"14px 0"}} onClick={toggleFollow} disabled={busy}>{following?"Following":"Follow"}</button></div><button style={{...soft,flex:1}} onClick={()=>onMessage(info)}>Message</button></div>:form?<form onSubmit={save}>
+      <input style={field} placeholder="Name" maxLength="50" value={form.display_name} onChange={e=>setForm({...form,display_name:e.target.value})}/>
+      <input style={field} placeholder="Username" maxLength="30" value={form.username} onChange={e=>setForm({...form,username:e.target.value})}/>
+      <textarea style={field} placeholder="Bio" maxLength="150" value={form.bio} onChange={e=>setForm({...form,bio:e.target.value})}/>
+      <div style={{display:"flex",gap:10}}><button className="primary full" disabled={busy}>Save</button><button type="button" style={soft} onClick={()=>setForm(null)}>Cancel</button></div>
+    </form>:<div style={{display:"flex",gap:8,margin:"14px 0"}}>
+      <button style={{...soft,flex:1}} onClick={()=>setForm({display_name:info.display_name||"",username:info.username||"",bio:info.bio||""})}>Edit profile</button>
+      <button style={{...soft,flex:1}} onClick={share}>Share profile</button>
+    </div>}
+    <div style={{display:"flex",borderBottom:"1px solid #29292e",margin:"10px 0 2px"}}>{[["all","All posts"],["video","Videos"]].map(([k,l])=><button key={k} onClick={()=>setView(k)} style={{flex:1,padding:12,fontWeight:700,color:view===k?"#fff":"#777",borderBottom:view===k?"2px solid #fff":"2px solid transparent"}}>{l}</button>)}</div>
+    {shown.length===0?<div style={{textAlign:"center",padding:40}}><p className="muted">No posts yet.</p>{own&&<button className="primary" onClick={onCreate}>Create your first post</button>}</div>:
+    <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:2}}>{shown.map(p=><button key={p.id} onClick={()=>{setConfirmDelete(false);setOpen(p);}} style={{padding:0,aspectRatio:"3/4",overflow:"hidden",background:"#18181b",position:"relative"}}>
+      {isVideo(p.image)?<><video src={p.image+"#t=0.1"} preload="metadata" muted playsInline style={{width:"100%",height:"100%",objectFit:"cover",pointerEvents:"none"}}/><Play size={18} style={{position:"absolute",top:6,right:6}}/></>:<img src={p.image} alt="Post" style={{width:"100%",height:"100%",objectFit:"cover"}}/>}
+    </button>)}</div>}
+    {open&&<div className="overlay" onClick={()=>setOpen(null)}><div className="modal" onClick={e=>e.stopPropagation()}>
+      <div className="modal-head"><b>{own?"Your post":info.username}</b><button onClick={()=>setOpen(null)}><X/></button></div>
+      <div style={{padding:14}}>
+        {isVideo(open.image)?<video src={open.image} controls playsInline style={{width:"100%",maxHeight:"55vh"}}/>:<img src={open.image} alt="Post" style={{width:"100%",maxHeight:"55vh",objectFit:"contain"}}/>}
+        {open.caption&&<p>{open.caption}</p>}
+        {own&&(confirmDelete?<div style={{display:"flex",gap:10}}><button style={{...soft,flex:1,color:"#ff4e78"}} onClick={removePost} disabled={busy}>{busy?"Deleting...":"Yes, delete"}</button><button style={soft} onClick={()=>setConfirmDelete(false)}>Keep</button></div>:<button style={{...soft,width:"100%",color:"#ff4e78"}} onClick={()=>setConfirmDelete(true)}>Delete post</button>)}
+      </div>
+    </div></div>}
+  </section>;
+}
+
+function Face({u,size=44}){
+  return <div style={{width:size,height:size,borderRadius:"50%",overflow:"hidden",background:"#27272f",display:"grid",placeItems:"center",flexShrink:0,fontWeight:700}}>{u.avatar_url?<img src={u.avatar_url} alt="" style={{width:"100%",height:"100%",objectFit:"cover"}}/>:(u.username?.[0]||"Q").toUpperCase()}</div>;
+}
+
+function Chat({session,partner,onOpen,onClose,onProfile,setNotice}){
+  const me=session.user.id, pid=partner?.id;
+  const [people,setPeople]=useState(null), [list,setList]=useState(null), [text,setText]=useState(""), [sending,setSending]=useState(false);
+  const end=useRef(null);
+  async function loadPeople(){
+    const [m,f]=await Promise.all([
+      supabase.from("messages").select("*").or(`sender_id.eq.${me},receiver_id.eq.${me}`).order("created_at",{ascending:false}).limit(500),
+      supabase.from("follows").select("following_id").eq("follower_id",me)]);
+    if(m.error||f.error){setNotice((m.error||f.error).message);return;}
+    const last=new Map(); m.data.forEach(x=>{const other=x.sender_id===me?x.receiver_id:x.sender_id; if(!last.has(other))last.set(other,x);});
+    const ids=[...new Set([...last.keys(),...f.data.map(x=>x.following_id)])].filter(Boolean);
+    if(!ids.length){setPeople([]);return;}
+    const {data,error}=await supabase.from("profiles").select("id, username, display_name, avatar_url").in("id",ids);
+    if(error){setNotice(error.message);return;}
+    setPeople(data.map(u=>({...u,last:last.get(u.id)})).sort((a,b)=>(b.last?.id||0)-(a.last?.id||0)));
+  }
+  async function loadThread(){
+    const {data,error}=await supabase.from("messages").select("*").or(`and(sender_id.eq.${me},receiver_id.eq.${pid}),and(sender_id.eq.${pid},receiver_id.eq.${me})`).order("created_at",{ascending:false}).limit(100);
+    if(!error)setList(data.reverse());
+  }
+  useEffect(()=>{
+    setList(null); setText("");
+    const refresh=pid?loadThread:loadPeople;
+    refresh();
+    const channel=supabase.channel("chat-"+me).on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"},refresh).subscribe();
+    const timer=setInterval(refresh,5000);
+    return ()=>{clearInterval(timer); supabase.removeChannel(channel);};
+  },[pid,me]);
+  const lastId=list?.[list.length-1]?.id;
+  useEffect(()=>{end.current?.scrollIntoView();},[lastId]);
+  async function send(e){
+    e.preventDefault(); const body=text.trim(); if(!body||sending)return; setSending(true);
+    const {error}=await supabase.from("messages").insert({sender_id:me,receiver_id:pid,body});
+    setSending(false);
+    if(error){setNotice(error.message);return;}
+    setText(""); await loadThread();
+  }
+  if(!partner) return <section style={{maxWidth:620,margin:"0 auto"}}>
+    <h2>Messages</h2>
+    {!people?<p className="muted">Loading...</p>:!people.length?<p className="muted">Follow someone, then you can chat with them here. Use Explore to find people.</p>:people.map(u=><button key={u.id} onClick={()=>onOpen(u)} style={{display:"flex",gap:12,alignItems:"center",width:"100%",textAlign:"left",padding:"10px 0"}}><Face u={u} size={52}/><div style={{minWidth:0}}><b>{u.username}</b><div className="muted small" style={{whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis",maxWidth:"65vw"}}>{u.last?(u.last.sender_id===me?"You: ":"")+u.last.body:"Tap to say hello"}</div></div></button>)}
+  </section>;
+  return <div style={{position:"fixed",inset:0,zIndex:50,background:"#09090b",display:"flex",flexDirection:"column",maxWidth:700,margin:"0 auto"}}>
+    <div style={{display:"flex",gap:12,alignItems:"center",padding:"10px 14px",borderBottom:"1px solid #29292e"}}><button onClick={onClose} aria-label="Back" style={{fontSize:22}}>←</button><button onClick={()=>onProfile(partner.id)} style={{display:"flex",gap:10,alignItems:"center"}}><Face u={partner} size={36}/><b>{partner.username}</b></button></div>
+    <div style={{flex:1,overflowY:"auto",padding:14,display:"flex",flexDirection:"column",gap:6}}>
+      {!list?<p className="muted">Loading...</p>:!list.length?<p className="muted" style={{textAlign:"center"}}>No messages yet. Say hello!</p>:list.map(x=>{const mine=x.sender_id===me; return <div key={x.id} style={{alignSelf:mine?"flex-end":"flex-start",maxWidth:"78%",background:mine?"#7c4ddb":"#222228",borderRadius:16,padding:"8px 12px",whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{x.body}<div style={{fontSize:10,opacity:.7,textAlign:"right"}}>{new Date(x.created_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}</div></div>;})}
+      <div ref={end}/>
+    </div>
+    <form onSubmit={send} style={{display:"flex",gap:8,padding:10,borderTop:"1px solid #29292e"}}><input value={text} onChange={e=>setText(e.target.value)} placeholder="Message..." maxLength="1000" style={{flex:1,minWidth:0,padding:"11px 14px",borderRadius:22,border:"1px solid #383840",background:"#141418",color:"white"}}/><button className="primary" disabled={sending}>Send</button></form>
+  </div>;
+}
+
+const NOTE_TEXT={follow:"started following you.",like:"liked your post.",comment:"commented on your post.",message:"sent you a message."};
+
+function Notifications({session,posts,onUser,onPost,onChat,onSeen,setNotice}){
+  const me=session.user.id;
+  const [list,setList]=useState(null);
+  async function load(){
+    const {data,error}=await supabase.from("notifications").select("*, actor:profiles!notifications_actor_profile_fkey(id, username, display_name, avatar_url)").eq("user_id",me).order("created_at",{ascending:false}).limit(50);
+    if(error){setNotice(error.message);setList(v=>v||[]);return;}
+    setList(v=>data.map(n=>({...n,fresh:!n.is_read||!!v?.find(o=>o.id===n.id)?.fresh})));
+    if(data.some(n=>!n.is_read)){ await supabase.from("notifications").update({is_read:true}).eq("user_id",me).in("id",data.filter(n=>!n.is_read).map(n=>n.id)); }
+    onSeen();
+  }
+  useEffect(()=>{load(); const timer=setInterval(load,10000); return ()=>clearInterval(timer);},[me]);
+  function open(n){
+    if(n.kind==="message")return onChat(n.actor);
+    const post=n.post_id&&posts.find(p=>p.id===n.post_id);
+    if(post)return onPost(post);
+    onUser(n.actor_id);
+  }
+  return <section style={{maxWidth:620,margin:"0 auto"}}>
+    <h2>Notifications</h2>
+    {!list?<p className="muted">Loading...</p>:!list.length?<p className="muted">Nothing yet. Follows, likes, comments and messages will show here.</p>:list.map(n=>{const actor=n.actor||{}, post=n.post_id&&posts.find(p=>p.id===n.post_id), src=post?.image_url; return <button key={n.id} onClick={()=>open(n)} style={{display:"flex",gap:12,alignItems:"center",width:"100%",textAlign:"left",padding:"10px 8px",borderRadius:10,background:n.fresh?"#1b1b20":"none"}}><Face u={actor}/><div style={{flex:1,minWidth:0,fontSize:14}}><b>{actor.username||"user"}</b> {NOTE_TEXT[n.kind]||n.kind}<div className="muted small">{new Date(n.created_at).toLocaleString([],{day:"numeric",month:"short",hour:"numeric",minute:"2-digit"})}</div></div>{src&&(isVideo(src)?<video src={src} muted preload="metadata" style={{width:44,height:44,objectFit:"cover",borderRadius:6}}/>:<img src={src} alt="" style={{width:44,height:44,objectFit:"cover",borderRadius:6}}/>)}</button>;})}
+  </section>;
+}
+
+export default function App(){
+  const [session,setSession]=useState(null), [mode,setMode]=useState("login"), [email,setEmail]=useState(""), [password,setPassword]=useState("");
+  const [tab,setTab]=useState("Home"), [posts,setPosts]=useState([]), [liked,setLiked]=useState([]), [saved,setSaved]=useState([]);
+  const [caption,setCaption]=useState(""), [file,setFile]=useState(null), [showCreate,setShowCreate]=useState(false), [comment,setComment]=useState("");
+  const [activePost,setActivePost]=useState(null), [viewUser,setViewUser]=useState(null), [chatWith,setChatWith]=useState(null), [people,setPeople]=useState([]), [comments,setComments]=useState(null), [drafts,setDrafts]=useState({}), [notice,setNotice]=useState(""), [profile,setProfile]=useState("q_user"), [search,setSearch]=useState("");
+  const [uploading,setUploading]=useState(false), [avatar,setAvatar]=useState(null);
+  useEffect(()=>{ if(!session){setAvatar(null);return;} supabase.from("profiles").select("avatar_url").eq("id",session.user.id).single().then(({data})=>setAvatar(data?.avatar_url||null)); },[session?.user?.id]);
+  const preview=useMemo(()=>file?URL.createObjectURL(file):"",[file]);
+  useEffect(()=>()=>{ if(preview)URL.revokeObjectURL(preview); },[preview]);
+  function pickFile(e){const f=e.target.files?.[0]; e.target.value=""; if(!f)return; if(!MEDIA_TYPES[f.type]){setNotice("Use a JPG, PNG, WEBP or GIF photo, or an MP4, WEBM or MOV video.");return;} if(f.size>50*1024*1024){setNotice("File must be 50 MB or smaller.");return;} setFile(f);}
+  const [recovery,setRecovery]=useState(isRecoveryLink), [newPassword,setNewPassword]=useState("");
+  useEffect(()=>{ if(!supabase)return; supabase.auth.getSession().then(({data})=>setSession(data.session)); const {data:{subscription}}=supabase.auth.onAuthStateChange((e,s)=>{setSession(s); if(e==="PASSWORD_RECOVERY")setRecovery(true);}); return ()=>subscription.unsubscribe(); },[]);
+  useEffect(()=>{ if(session){loadPosts();loadLikes();} else setLiked([]); },[session?.user?.id]);
+  const likeBusy=useRef(new Set()), sending=useRef(false);
+  const [unread,setUnread]=useState(0);
+  async function loadUnread(){const {count,error}=await supabase.from("notifications").select("*",{count:"exact",head:true}).eq("user_id",session.user.id).eq("is_read",false); if(!error)setUnread(count||0);}
+  useEffect(()=>{ if(!session){setUnread(0);return;} loadUnread(); const timer=setInterval(loadUnread,10000); return ()=>clearInterval(timer); },[session?.user?.id]);
+  async function loadLikes(){const {data,error}=await supabase.from("likes").select("post_id").eq("user_id",session.user.id); if(!error)setLiked(data.map(l=>l.post_id));}
+  async function loadPosts(){ const {data,error}=await supabase.from("posts").select("*, profiles(username, display_name, avatar_url), comments(count)").order("created_at",{ascending:false}); if(!error&&data)setPosts(data.map(p=>({...p,avatar:p.profiles?.avatar_url?<img src={p.profiles.avatar_url} alt="" style={{width:"100%",height:"100%",borderRadius:"50%",objectFit:"cover"}}/>:null,user:p.profiles?.username||"user",name:p.profiles?.display_name||"Q User",image:p.image_url,caption:p.caption,likes:p.likes_count||0,comments:p.comments?.[0]?.count||0}))); }
+  async function auth(e){e.preventDefault(); if(!supabase){setNotice("Connect Supabase first — see README.md.");return;} const fn=mode==="signup"?supabase.auth.signUp({email,password}):supabase.auth.signInWithPassword({email,password}); const {error}=await fn; setNotice(error?.message||"Check your email if confirmation is enabled.");}
+  useEffect(()=>{ if(linkError)setNotice(linkError); },[]);
+  function switchMode(m){setNotice("");setMode(m);}
+  async function sendReset(e){e.preventDefault(); const {error}=await supabase.auth.resetPasswordForEmail(email,{redirectTo:window.location.origin}); setNotice(error?.message||"If this email has an account, a reset link has been sent. Check your inbox and spam.");}
+  async function savePassword(e){e.preventDefault(); const {error}=await supabase.auth.updateUser({password:newPassword}); if(error){setNotice(error.message);return;} setNewPassword(""); setRecovery(false); setNotice("Password changed.");}
+  async function signOut(){await supabase?.auth.signOut();setSession(null);}
+  async function publish(){
+    if(uploading)return;
+    if(!file){setNotice("Choose a photo or video first.");return;}
+    if(!session){setNotice("Log in to publish.");return;}
+    setUploading(true);
+    try{
+      const path=`${session.user.id}/${Date.now()}.${MEDIA_TYPES[file.type]}`;
+      const up=await supabase.storage.from("post-media").upload(path,file,{contentType:file.type});
+      if(up.error){setNotice(up.error.message);return;}
+      const url=supabase.storage.from("post-media").getPublicUrl(path).data.publicUrl;
+      const {error}=await supabase.from("posts").insert({user_id:session.user.id,image_url:url,caption});
+      if(error){setNotice(error.message);return;}
+      await loadPosts(); setCaption(""); setFile(null); setShowCreate(false); setTab("Home"); setNotice("Your post is live!");
+    } finally { setUploading(false); }
+  }
+  async function toggleLike(p){
+    if(likeBusy.current.has(p.id))return; likeBusy.current.add(p.id);
+    const was=liked.includes(p.id);
+    const apply=on=>{setLiked(v=>on?[...v.filter(x=>x!==p.id),p.id]:v.filter(x=>x!==p.id)); setPosts(v=>v.map(x=>x.id===p.id?{...x,likes:Math.max((x.likes||0)+(on?1:-1),0)}:x));};
+    apply(!was);
+    try{
+      if(!session||!p.user_id)return;
+      const {error}=was?await supabase.from("likes").delete().eq("post_id",p.id).eq("user_id",session.user.id):await supabase.from("likes").insert({post_id:p.id,user_id:session.user.id});
+      if(error&&error.code!=="23505"){apply(was);setNotice(error.message);}
+    } finally { likeBusy.current.delete(p.id); }
+  }
+  async function loadComments(postId){const {data,error}=await supabase.from("comments").select("*, profiles(username, avatar_url)").eq("post_id",postId).order("created_at"); if(error){setNotice(error.message);return;} setComments({postId,list:data}); setPosts(v=>v.map(x=>x.id===postId?{...x,comments:data.length}:x));}
+  function openComments(p){setActivePost(p);setComments(null);if(p.user_id)loadComments(p.id);}
+  async function sendComment(e,p){
+    e.preventDefault(); const body=(drafts[p.id]||"").trim(); if(!body||sending.current)return;
+    if(!session||!p.user_id){setNotice("Comments work on real posts, not demo posts.");return;}
+    sending.current=true;
+    try{
+      const {error}=await supabase.from("comments").insert({post_id:p.id,user_id:session.user.id,body});
+      if(error){setNotice(error.message);return;}
+      setDrafts(v=>({...v,[p.id]:""})); await loadComments(p.id);
+    } finally { sending.current=false; }
+  }
+  async function deleteComment(c){const {error}=await supabase.from("comments").delete().eq("id",c.id); if(error){setNotice(error.message);return;} await loadComments(c.post_id);}
+  useEffect(()=>{ const q=search.replace(/[^\p{L}\p{N}_. ]/gu,"").trim(); if(!session||!q){setPeople([]);return;} let live=true; supabase.from("profiles").select("id, username, display_name, avatar_url").or(`username.ilike.%${q}%,display_name.ilike.%${q}%`).limit(10).then(({data})=>{if(live)setPeople(data||[]);}); return ()=>{live=false;}; },[search,session?.user?.id]);
+  function openUser(id){ if(!id)return; setActivePost(null); setViewUser(id===session?.user?.id?null:id); setTab("Profile"); }
+  const query=tab==="Home"?"":search.toLowerCase();
+  const filtered=useMemo(()=>posts.filter(p=>(p.caption||"").toLowerCase().includes(query)||(p.user||"").toLowerCase().includes(query)),[posts,query]);
+  const username=session?.user?.email?.split("@")[0]||"q_user";
+  const nav=[["Home",Home],["Search",Search],["Explore",Compass],["Reels",Play],["Messages",Send],["Notifications",Bell],["Create",PlusSquare],["Profile",UserRound]];
+  if(recovery && session) return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Set a new password</p><form onSubmit={savePassword}><input type="password" placeholder="New password (min 6 characters)" autoComplete="new-password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} required minLength="6"/><button className="primary full">Save password</button></form>{notice&&<p className="notice">{notice}</p>}</div></div>;
+  if(!session && supabase && mode==="forgot") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Reset your password</p><form onSubmit={sendReset}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><button className="primary full">Send reset link</button></form><p className="muted small"><a onClick={()=>switchMode("login")}>Back to log in</a></p>{notice&&<p className="notice">{notice}</p>}</div></div>;
+  if(!session && supabase && mode!=="guest") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Share your world. Find your people.</p><form onSubmit={auth}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><input type="password" placeholder="Password (min 6 characters)" value={password} onChange={e=>setPassword(e.target.value)} required minLength="6"/><button className="primary full">{mode==="signup"?"Create account":"Log in"}</button></form>{mode==="login"&&<p className="muted small"><a onClick={()=>switchMode("forgot")}>Forgot password?</a></p>}<p className="muted small">{mode==="signup"?"Already have an account?":"Don't have an account?"} <a onClick={()=>setMode(mode==="signup"?"login":"signup")}>{mode==="signup"?"Log in":"Sign up"}</a></p><p className="muted tiny">By continuing, you agree to Q's community guidelines.</p>{notice&&<p className="notice">{notice}</p>}</div></div>;
+  return <div className="app-shell">
+    <aside className="sidebar"><div className="brand">Q<span>.</span></div><div className="nav-list">{nav.map(([label,Icon])=><button key={label} className={"nav-item "+(tab===label?"selected":"")} onClick={()=>label==="Create"?setShowCreate(true):(setViewUser(null),setTab(label))}><Icon size={22}/><span>{label}</span></button>)}</div><button className="nav-item more"><Menu size={22}/><span>More</span></button>{session&&<button className="nav-item logout" onClick={signOut}><LogOut size={20}/><span>Log out</span></button>}</aside>
+    <main className="main">
+      <header className="mobile-head"><div className="brand">Q<span>.</span></div><div className="head-actions"><button aria-label="Notifications" onClick={()=>setTab("Notifications")} style={{position:"relative"}}><Heart/>{unread>0&&<span style={{position:"absolute",top:-4,right:-6,minWidth:17,height:17,padding:"0 4px",borderRadius:9,background:"#ff4e78",color:"#fff",fontSize:10,fontWeight:800,display:"grid",placeItems:"center"}}>{unread>9?"9+":unread}</span>}</button><button onClick={()=>{setChatWith(null);setTab("Messages");}}><Send/></button></div></header>
+      {tab==="Home"||tab==="Search"||tab==="Explore"? <div className="feed-layout"><section className="feed">
+        {tab!=="Home"&&<div className="searchbar"><Search size={18}/><input placeholder="Search people or captions" value={search} onChange={e=>setSearch(e.target.value)}/></div>}
+        {tab!=="Home"&&people.map(u=><button key={u.id} onClick={()=>openUser(u.id)} style={{display:"flex",gap:12,alignItems:"center",width:"100%",textAlign:"left",padding:"8px 0"}}><div className="avatar">{u.avatar_url?<img src={u.avatar_url} alt="" style={{width:"100%",height:"100%",borderRadius:"50%",objectFit:"cover"}}/>:u.username[0].toUpperCase()}</div><div><b>{u.username}</b><div className="muted small">{u.display_name}</div></div></button>)}
+        {filtered.map(p=><article className="post" key={p.id}><div className="post-head" onClick={()=>openUser(p.user_id)} style={{cursor:"pointer"}}><div className="avatar">{p.avatar||p.user?.[0]?.toUpperCase()||"Q"}</div><div className="post-user"><b>{p.user}</b><small>{p.location||"Q community"}</small></div><button className="icon-btn"><MoreHorizontal/></button></div>{isVideo(p.image||p.image_url)?<video className="post-image" src={p.image||p.image_url} controls playsInline preload="metadata"/>:<img className="post-image" src={p.image||p.image_url} alt="Post" onDoubleClick={()=>toggleLike(p)}/>}<div className="post-actions"><div><button className={liked.includes(p.id)?"liked":""} onClick={()=>toggleLike(p)}><Heart fill={liked.includes(p.id)?"currentColor":"none"}/></button><button onClick={()=>openComments(p)}><MessageCircle/></button><button onClick={()=>setNotice("Share link copied (demo).")}><Send/></button></div><button onClick={()=>setSaved(v=>v.includes(p.id)?v.filter(x=>x!==p.id):[...v,p.id])}><Bookmark fill={saved.includes(p.id)?"currentColor":"none"}/></button></div><div className="post-meta"><b>{p.likes||0} likes</b><p><b>{p.user}</b> {p.caption}</p><button className="comments-link" onClick={()=>openComments(p)}>View all {p.comments||0} comments</button><form className="add-comment" onSubmit={e=>sendComment(e,p)}><input placeholder="Add a comment..." maxLength="500" value={drafts[p.id]||""} onChange={e=>setDrafts(v=>({...v,[p.id]:e.target.value}))}/><button>Post</button></form></div></article>)}
+        {filtered.length===0&&<div className="empty" style={{textAlign:"center",padding:40}}>{query?"No posts found.":"No posts yet. Create the first one!"}</div>}
+      </section><aside className="right-rail"><div className="account-row"><div className="avatar big-avatar">Q</div><div><b>{username}</b><small>Welcome to Q</small></div><a onClick={()=>setTab("Profile")}>Profile</a></div><p className="footer-note">About · Help · Privacy · Terms<br/>© 2026 Q Social</p></aside></div>:tab==="Notifications"&&session?<Notifications session={session} posts={posts} onUser={openUser} onPost={p=>{setTab("Home");openComments(p);}} onChat={u=>{setChatWith(u);setTab("Messages");}} onSeen={()=>setUnread(0)} setNotice={setNotice}/>:tab==="Messages"&&session?<Chat session={session} partner={chatWith} onOpen={setChatWith} onClose={()=>setChatWith(null)} onProfile={id=>{setChatWith(null);openUser(id);}} setNotice={setNotice}/>:tab==="Profile"&&session?<Profile key={viewUser||"me"} userId={viewUser} onBack={()=>{setViewUser(null);setTab("Home");}} onMessage={u=>{setChatWith(u);setTab("Messages");}} session={session} posts={posts} onChanged={loadPosts} onCreate={()=>setShowCreate(true)} onSignOut={signOut} setNotice={setNotice} onAvatar={setAvatar}/>:<section className="placeholder"><div className="placeholder-icon">{tab==="Reels"?<Play size={38}/>:tab==="Messages"?<Send size={38}/>:tab==="Profile"?<UserRound size={38}/>:tab==="Notifications"?<Bell size={38}/>:<Compass size={38}/>}</div><h2>{tab}</h2><p>{tab==="Reels"?"Short videos are part of the Q roadmap.":tab==="Messages"?"Private messaging is planned for the next build.":tab==="Profile"?"Your profile and posts will appear here.":tab==="Notifications"?"You're all caught up.": "Discover creators and communities on Q."}</p>{tab==="Profile"&&<button className="primary" onClick={()=>setShowCreate(true)}>Create your first post</button>}</section>}
+    </main>
+    <button className="mobile-create" onClick={()=>setShowCreate(true)}><PlusSquare/></button>
+    {showCreate&&<div className="overlay" onClick={()=>setShowCreate(false)}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><b>Create new post</b><button onClick={()=>setShowCreate(false)}><X/></button></div><div className="create-body"><div className="upload-icon"><ImagePlus size={42}/></div><h3>Share a moment</h3><p className="muted">Choose from your gallery (up to 50 MB).</p>{preview&&(file.type.startsWith("video/")?<video src={preview} controls playsInline style={{width:"100%",maxHeight:220}}/>:<img src={preview} alt="Preview" style={{width:"100%",maxHeight:220,objectFit:"contain"}}/>)}<div style={{display:"flex",gap:10,margin:"8px 0"}}><label className="primary full">Photo<input type="file" accept="image/*" onChange={pickFile} style={{display:"none"}}/></label><label className="primary full">Video<input type="file" accept="video/*" onChange={pickFile} style={{display:"none"}}/></label></div><textarea placeholder="Write a caption..." value={caption} onChange={e=>setCaption(e.target.value)}/><button className="primary full" onClick={publish} disabled={uploading}>{uploading?"Uploading...":"Share post"}</button></div></div></div>}
+    {activePost&&<div className="overlay" onClick={()=>setActivePost(null)}><div className="comment-modal" onClick={e=>e.stopPropagation()} style={{maxHeight:"80vh"}}><div className="modal-head"><b>Comments</b><button onClick={()=>setActivePost(null)}><X/></button></div>
+      {activePost.user_id&&!comments?<div className="comment-empty">Loading...</div>:!comments?.list.length?<div className="comment-empty">Be the first to join the conversation.</div>:<div style={{flex:1,overflowY:"auto",padding:"8px 15px",fontSize:13}}>{comments.list.map(c=><div key={c.id} style={{display:"flex",gap:10,padding:"8px 0",alignItems:"flex-start"}}><div style={{flex:1,overflowWrap:"anywhere"}}><b>{c.profiles?.username||"user"}</b> {c.body}</div>{c.user_id===session?.user?.id&&<button className="muted" style={{fontSize:11}} onClick={()=>deleteComment(c)}>Delete</button>}</div>)}</div>}
+      <form className="comment-compose" onSubmit={e=>sendComment(e,activePost)}><input placeholder="Add a comment..." maxLength="500" value={drafts[activePost.id]||""} onChange={e=>setDrafts(v=>({...v,[activePost.id]:e.target.value}))}/><button>Post</button></form></div></div>}
+    {notice&&<div className="toast" onClick={()=>setNotice("")}>{notice} <X size={14}/></div>}
+    <nav className="bottom-nav">{[[Home,"Home"],[Compass,"Explore"],[PlusSquare,"Create"],[Play,"Reels"],[UserRound,"Profile"]].map(([I,l])=><button key={l} onClick={()=>l==="Create"?setShowCreate(true):(setViewUser(null),setTab(l))}>{l==="Profile"&&avatar?<img src={avatar} alt="Profile" style={{width:28,height:28,borderRadius:"50%",objectFit:"cover",border:tab==="Profile"?"2px solid #fff":"none"}}/>:<I size={23}/>}</button>)}</nav>
+  </div>;
+}
