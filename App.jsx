@@ -176,6 +176,93 @@ function Notifications({session,posts,onUser,onPost,onChat,onSeen,setNotice}){
   </section>;
 }
 
+function StoryViewer({group,me,onClose,onNext,onDelete,onProfile}){
+  const [i,setI]=useState(0), [done,setDone]=useState(0), [confirm,setConfirm]=useState(false);
+  const item=group.items[Math.min(i,group.items.length-1)], video=isVideo(item.media_url);
+  const next=()=>{ if(i<group.items.length-1)setI(i+1); else onNext(); };
+  const prev=()=>setI(Math.max(0,i-1));
+  useEffect(()=>{ setDone(0); setConfirm(false); },[item.id]);
+  useEffect(()=>{ if(video||confirm)return; const start=Date.now()-done*5000; const t=setInterval(()=>{const p=(Date.now()-start)/5000; if(p>=1){clearInterval(t);next();} else setDone(p);},50); return ()=>clearInterval(t); },[item.id,confirm]);
+  const mine=group.user.id===me;
+  return <div style={{position:"fixed",inset:0,zIndex:60,background:"#000",display:"flex",flexDirection:"column",maxWidth:700,margin:"0 auto"}}>
+    <div style={{display:"flex",gap:4,padding:"10px 10px 0"}}>{group.items.map((x,n)=><div key={x.id} style={{flex:1,height:3,background:"#444",borderRadius:2,overflow:"hidden"}}><div style={{height:"100%",background:"#fff",width:n<i?"100%":n===i?done*100+"%":"0%"}}/></div>)}</div>
+    <div style={{display:"flex",alignItems:"center",gap:10,padding:10}}><button onClick={()=>onProfile(group.user.id)} style={{display:"flex",gap:10,alignItems:"center"}}><Face u={group.user} size={34}/><b>{mine?"Your story":group.user.username}</b></button><small className="muted">{new Date(item.created_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}</small><button onClick={onClose} aria-label="Close story" style={{marginLeft:"auto"}}><X/></button></div>
+    <div style={{flex:1,minHeight:0,position:"relative",display:"grid",placeItems:"center"}}>
+      {video?<video key={item.id} src={item.media_url} autoPlay playsInline onEnded={next} onTimeUpdate={e=>setDone(e.target.currentTime/(e.target.duration||1))} style={{width:"100%",height:"100%",objectFit:"contain",position:"absolute"}}/>:<img key={item.id} src={item.media_url} alt="Story" style={{width:"100%",height:"100%",objectFit:"contain",position:"absolute"}}/>}
+      <button aria-label="Previous" onClick={prev} style={{position:"absolute",left:0,top:0,bottom:0,width:"35%"}}/>
+      <button aria-label="Next story" onClick={next} style={{position:"absolute",right:0,top:0,bottom:0,width:"65%"}}/>
+    </div>
+    {mine&&<div style={{padding:12,textAlign:"center"}}>{confirm?<><span>Delete this story? </span><button onClick={()=>onDelete(item)} style={{color:"#ff4e78",fontWeight:700,margin:"0 12px"}}>Delete</button><button onClick={()=>setConfirm(false)}>Cancel</button></>:<button onClick={()=>setConfirm(true)} className="muted">Delete story</button>}</div>}
+  </div>;
+}
+
+function Stories({session,avatar,onProfile,setNotice}){
+  const me=session.user.id;
+  const [groups,setGroups]=useState([]), [open,setOpen]=useState(null), [busy,setBusy]=useState(false);
+  async function load(){
+    const f=await supabase.from("follows").select("following_id").eq("follower_id",me);
+    if(f.error)return;
+    const {data,error}=await supabase.from("stories").select("*, profiles(id, username, avatar_url)").in("user_id",[me,...f.data.map(x=>x.following_id)]).gt("expires_at",new Date().toISOString()).order("created_at");
+    if(error){setNotice(error.message);return;}
+    const map=new Map(); data.forEach(x=>{ if(!map.has(x.user_id))map.set(x.user_id,{user:x.profiles||{id:x.user_id},items:[]}); map.get(x.user_id).items.push(x); });
+    setGroups([...map.values()]);
+  }
+  useEffect(()=>{load();},[me]);
+  async function add(e){
+    const f=e.target.files?.[0]; e.target.value=""; if(!f||busy)return;
+    if(!MEDIA_TYPES[f.type]){setNotice("Use a JPG, PNG, WEBP or GIF photo, or an MP4, WEBM or MOV video.");return;}
+    if(f.size>50*1024*1024){setNotice("File must be 50 MB or smaller.");return;}
+    setBusy(true);
+    try{
+      const path=`${me}/story-${Date.now()}.${MEDIA_TYPES[f.type]}`;
+      const up=await supabase.storage.from("post-media").upload(path,f,{contentType:f.type});
+      if(up.error){setNotice(up.error.message);return;}
+      const url=supabase.storage.from("post-media").getPublicUrl(path).data.publicUrl;
+      const {error}=await supabase.from("stories").insert({user_id:me,media_url:url});
+      if(error){setNotice(error.message);return;}
+      await load(); setNotice("Story added. It stays for 24 hours.");
+    } finally { setBusy(false); }
+  }
+  async function remove(item){
+    const {error}=await supabase.from("stories").delete().eq("id",item.id);
+    if(error){setNotice(error.message);return;}
+    const path=mediaPath(item.media_url); if(path)await supabase.storage.from("post-media").remove([path]);
+    setOpen(null); await load();
+  }
+  const own=groups.find(g=>g.user.id===me), others=groups.filter(g=>g.user.id!==me), order=own?[own,...others]:others;
+  const at=order.findIndex(g=>g.user.id===open);
+  return <div className="stories">
+    <div className="story" style={{position:"relative"}}>
+      {own?<button onClick={()=>setOpen(me)} className="story-ring" aria-label="View your story"><div style={{overflow:"hidden"}}><Face u={{avatar_url:avatar,username:"You"}} size={50}/></div></button>:<label className="story-ring own" style={{cursor:"pointer"}}><div style={{overflow:"hidden"}}><Face u={{avatar_url:avatar,username:"You"}} size={50}/></div><input type="file" accept="image/*,video/*" hidden onChange={add}/></label>}
+      <label aria-label="Add story" style={{position:"absolute",top:42,right:0,width:22,height:22,borderRadius:"50%",background:"#8b5cf6",border:"2px solid #09090b",display:"grid",placeItems:"center",fontSize:16,cursor:"pointer"}}>+<input type="file" accept="image/*,video/*" hidden onChange={add}/></label>
+      <span>{busy?"Uploading...":"Your story"}</span>
+    </div>
+    {others.map(g=><button key={g.user.id} className="story" onClick={()=>setOpen(g.user.id)}><div className="story-ring"><div style={{overflow:"hidden"}}><Face u={g.user} size={50}/></div></div><span>{g.user.username}</span></button>)}
+    {at>=0&&<StoryViewer key={open} group={order[at]} me={me} onClose={()=>setOpen(null)} onNext={()=>setOpen(order[at+1]?.user.id||null)} onDelete={remove} onProfile={id=>{setOpen(null);onProfile(id);}}/>}
+  </div>;
+}
+
+function Reel({p,muted,onMute,liked,onLike,onComment,onUser}){
+  const ref=useRef(null);
+  useEffect(()=>{ const v=ref.current; if(!v)return; const o=new IntersectionObserver(([e])=>{ if(e.intersectionRatio>=.6)v.play().catch(()=>{}); else v.pause(); },{threshold:[0,.6]}); o.observe(v); return ()=>o.disconnect(); },[]);
+  return <div style={{height:"100%",scrollSnapAlign:"start",scrollSnapStop:"always",position:"relative",background:"#000"}}>
+    <video ref={ref} src={p.image} loop muted={muted} playsInline preload="metadata" onClick={onMute} style={{width:"100%",height:"100%",objectFit:"contain"}}/>
+    <div style={{position:"absolute",left:12,right:70,bottom:14,textShadow:"0 1px 4px #000",fontSize:14}}><button onClick={()=>onUser(p.user_id)} style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}><Face u={{avatar_url:p.profiles?.avatar_url,username:p.user}} size={34}/><b>{p.user}</b></button><div style={{overflowWrap:"anywhere"}}>{p.caption}</div></div>
+    <div style={{position:"absolute",right:10,bottom:18,display:"flex",flexDirection:"column",gap:18,alignItems:"center",fontSize:12,textShadow:"0 1px 4px #000"}}>
+      <button aria-label="Like" className={liked?"liked":""} onClick={()=>onLike(p)}><Heart size={30} fill={liked?"currentColor":"none"}/><div style={{color:"#fff"}}>{p.likes||0}</div></button>
+      <button aria-label="Comments" onClick={()=>onComment(p)}><MessageCircle size={30}/><div>{p.comments||0}</div></button>
+      <button onClick={onMute} aria-label={muted?"Unmute":"Mute"} style={{fontSize:24}}>{muted?"🔇":"🔊"}</button>
+    </div>
+  </div>;
+}
+
+function Reels({posts,liked,onLike,onComment,onUser}){
+  const [muted,setMuted]=useState(true);
+  const list=posts.filter(p=>isVideo(p.image));
+  if(!list.length)return <section className="placeholder"><div className="placeholder-icon"><Play size={38}/></div><h2>Reels</h2><p>No videos yet. Tap + and upload a video to start.</p></section>;
+  return <div style={{height:"calc(100dvh - 140px)",overflowY:"auto",scrollSnapType:"y mandatory",maxWidth:460,margin:"-15px auto 0"}}>{list.map(p=><Reel key={p.id} p={p} muted={muted} onMute={()=>setMuted(m=>!m)} liked={liked.includes(p.id)} onLike={onLike} onComment={onComment} onUser={onUser}/>)}</div>;
+}
+
 export default function App(){
   const [session,setSession]=useState(null), [mode,setMode]=useState("login"), [email,setEmail]=useState(""), [password,setPassword]=useState("");
   const [tab,setTab]=useState("Home"), [posts,setPosts]=useState([]), [liked,setLiked]=useState([]), [saved,setSaved]=useState([]);
@@ -254,11 +341,12 @@ export default function App(){
     <main className="main">
       <header className="mobile-head"><div className="brand">Q<span>.</span></div><div className="head-actions"><button aria-label="Notifications" onClick={()=>setTab("Notifications")} style={{position:"relative"}}><Heart/>{unread>0&&<span style={{position:"absolute",top:-4,right:-6,minWidth:17,height:17,padding:"0 4px",borderRadius:9,background:"#ff4e78",color:"#fff",fontSize:10,fontWeight:800,display:"grid",placeItems:"center"}}>{unread>9?"9+":unread}</span>}</button><button onClick={()=>{setChatWith(null);setTab("Messages");}}><Send/></button></div></header>
       {tab==="Home"||tab==="Search"||tab==="Explore"? <div className="feed-layout"><section className="feed">
+        {tab==="Home"&&session&&<Stories session={session} avatar={avatar} onProfile={openUser} setNotice={setNotice}/>}
         {tab!=="Home"&&<div className="searchbar"><Search size={18}/><input placeholder="Search people or captions" value={search} onChange={e=>setSearch(e.target.value)}/></div>}
         {tab!=="Home"&&people.map(u=><button key={u.id} onClick={()=>openUser(u.id)} style={{display:"flex",gap:12,alignItems:"center",width:"100%",textAlign:"left",padding:"8px 0"}}><div className="avatar">{u.avatar_url?<img src={u.avatar_url} alt="" style={{width:"100%",height:"100%",borderRadius:"50%",objectFit:"cover"}}/>:u.username[0].toUpperCase()}</div><div><b>{u.username}</b><div className="muted small">{u.display_name}</div></div></button>)}
         {filtered.map(p=><article className="post" key={p.id}><div className="post-head" onClick={()=>openUser(p.user_id)} style={{cursor:"pointer"}}><div className="avatar">{p.avatar||p.user?.[0]?.toUpperCase()||"Q"}</div><div className="post-user"><b>{p.user}</b><small>{p.location||"Q community"}</small></div><button className="icon-btn"><MoreHorizontal/></button></div>{isVideo(p.image||p.image_url)?<video className="post-image" src={p.image||p.image_url} controls playsInline preload="metadata"/>:<img className="post-image" src={p.image||p.image_url} alt="Post" onDoubleClick={()=>toggleLike(p)}/>}<div className="post-actions"><div><button className={liked.includes(p.id)?"liked":""} onClick={()=>toggleLike(p)}><Heart fill={liked.includes(p.id)?"currentColor":"none"}/></button><button onClick={()=>openComments(p)}><MessageCircle/></button><button onClick={()=>setNotice("Share link copied (demo).")}><Send/></button></div><button onClick={()=>setSaved(v=>v.includes(p.id)?v.filter(x=>x!==p.id):[...v,p.id])}><Bookmark fill={saved.includes(p.id)?"currentColor":"none"}/></button></div><div className="post-meta"><b>{p.likes||0} likes</b><p><b>{p.user}</b> {p.caption}</p><button className="comments-link" onClick={()=>openComments(p)}>View all {p.comments||0} comments</button><form className="add-comment" onSubmit={e=>sendComment(e,p)}><input placeholder="Add a comment..." maxLength="500" value={drafts[p.id]||""} onChange={e=>setDrafts(v=>({...v,[p.id]:e.target.value}))}/><button>Post</button></form></div></article>)}
         {filtered.length===0&&<div className="empty" style={{textAlign:"center",padding:40}}>{query?"No posts found.":"No posts yet. Create the first one!"}</div>}
-      </section><aside className="right-rail"><div className="account-row"><div className="avatar big-avatar">Q</div><div><b>{username}</b><small>Welcome to Q</small></div><a onClick={()=>setTab("Profile")}>Profile</a></div><p className="footer-note">About · Help · Privacy · Terms<br/>© 2026 Q Social</p></aside></div>:tab==="Notifications"&&session?<Notifications session={session} posts={posts} onUser={openUser} onPost={p=>{setTab("Home");openComments(p);}} onChat={u=>{setChatWith(u);setTab("Messages");}} onSeen={()=>setUnread(0)} setNotice={setNotice}/>:tab==="Messages"&&session?<Chat session={session} partner={chatWith} onOpen={setChatWith} onClose={()=>setChatWith(null)} onProfile={id=>{setChatWith(null);openUser(id);}} setNotice={setNotice}/>:tab==="Profile"&&session?<Profile key={viewUser||"me"} userId={viewUser} onBack={()=>{setViewUser(null);setTab("Home");}} onMessage={u=>{setChatWith(u);setTab("Messages");}} session={session} posts={posts} onChanged={loadPosts} onCreate={()=>setShowCreate(true)} onSignOut={signOut} setNotice={setNotice} onAvatar={setAvatar}/>:<section className="placeholder"><div className="placeholder-icon">{tab==="Reels"?<Play size={38}/>:tab==="Messages"?<Send size={38}/>:tab==="Profile"?<UserRound size={38}/>:tab==="Notifications"?<Bell size={38}/>:<Compass size={38}/>}</div><h2>{tab}</h2><p>{tab==="Reels"?"Short videos are part of the Q roadmap.":tab==="Messages"?"Private messaging is planned for the next build.":tab==="Profile"?"Your profile and posts will appear here.":tab==="Notifications"?"You're all caught up.": "Discover creators and communities on Q."}</p>{tab==="Profile"&&<button className="primary" onClick={()=>setShowCreate(true)}>Create your first post</button>}</section>}
+      </section><aside className="right-rail"><div className="account-row"><div className="avatar big-avatar">Q</div><div><b>{username}</b><small>Welcome to Q</small></div><a onClick={()=>setTab("Profile")}>Profile</a></div><p className="footer-note">About · Help · Privacy · Terms<br/>© 2026 Q Social</p></aside></div>:tab==="Reels"?<Reels posts={posts} liked={liked} onLike={toggleLike} onComment={openComments} onUser={openUser}/>:tab==="Notifications"&&session?<Notifications session={session} posts={posts} onUser={openUser} onPost={p=>{setTab("Home");openComments(p);}} onChat={u=>{setChatWith(u);setTab("Messages");}} onSeen={()=>setUnread(0)} setNotice={setNotice}/>:tab==="Messages"&&session?<Chat session={session} partner={chatWith} onOpen={setChatWith} onClose={()=>setChatWith(null)} onProfile={id=>{setChatWith(null);openUser(id);}} setNotice={setNotice}/>:tab==="Profile"&&session?<Profile key={viewUser||"me"} userId={viewUser} onBack={()=>{setViewUser(null);setTab("Home");}} onMessage={u=>{setChatWith(u);setTab("Messages");}} session={session} posts={posts} onChanged={loadPosts} onCreate={()=>setShowCreate(true)} onSignOut={signOut} setNotice={setNotice} onAvatar={setAvatar}/>:<section className="placeholder"><div className="placeholder-icon">{tab==="Reels"?<Play size={38}/>:tab==="Messages"?<Send size={38}/>:tab==="Profile"?<UserRound size={38}/>:tab==="Notifications"?<Bell size={38}/>:<Compass size={38}/>}</div><h2>{tab}</h2><p>{tab==="Reels"?"Short videos are part of the Q roadmap.":tab==="Messages"?"Private messaging is planned for the next build.":tab==="Profile"?"Your profile and posts will appear here.":tab==="Notifications"?"You're all caught up.": "Discover creators and communities on Q."}</p>{tab==="Profile"&&<button className="primary" onClick={()=>setShowCreate(true)}>Create your first post</button>}</section>}
     </main>
     <button className="mobile-create" onClick={()=>setShowCreate(true)}><PlusSquare/></button>
     {showCreate&&<div className="overlay" onClick={()=>setShowCreate(false)}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><b>Create new post</b><button onClick={()=>setShowCreate(false)}><X/></button></div><div className="create-body"><div className="upload-icon"><ImagePlus size={42}/></div><h3>Share a moment</h3><p className="muted">Choose from your gallery (up to 50 MB).</p>{preview&&(file.type.startsWith("video/")?<video src={preview} controls playsInline style={{width:"100%",maxHeight:220}}/>:<img src={preview} alt="Preview" style={{width:"100%",maxHeight:220,objectFit:"contain"}}/>)}<div style={{display:"flex",gap:10,margin:"8px 0"}}><label className="primary full">Photo<input type="file" accept="image/*" onChange={pickFile} style={{display:"none"}}/></label><label className="primary full">Video<input type="file" accept="video/*" onChange={pickFile} style={{display:"none"}}/></label></div><textarea placeholder="Write a caption..." value={caption} onChange={e=>setCaption(e.target.value)}/><button className="primary full" onClick={publish} disabled={uploading}>{uploading?"Uploading...":"Share post"}</button></div></div></div>}
