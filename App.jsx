@@ -1,11 +1,27 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase, isRecoveryLink, linkError } from "./supabase";
-import { Heart, MessageCircle, Send, PlusSquare, Compass, Home, UserRound, Search, Bell, Bookmark, MoreHorizontal, ImagePlus, LogOut, Menu, X, Play, Camera } from "lucide-react";
+import { Heart, MessageCircle, Send, PlusSquare, Compass, Home, UserRound, Search, Bell, Bookmark, MoreHorizontal, ImagePlus, LogOut, X, Play, Camera } from "lucide-react";
 
 const MEDIA_TYPES = {"image/jpeg":"jpg","image/png":"png","image/webp":"webp","image/gif":"gif","video/mp4":"mp4","video/webm":"webm","video/quicktime":"mov"};
 const isVideo = url => /\.(mp4|webm|mov)($|\?)/i.test(url||"");
 
 const mediaPath = url => (url||"").split("/storage/v1/object/public/post-media/")[1];
+
+// Phone back button closes the top screen instead of leaving the app
+const backStack=[]; let backPushed=false, backSkip=false;
+function syncBack(){
+  if(backSkip)return;
+  if(backStack.length&&!backPushed){window.history.pushState({q:1},"");backPushed=true;}
+  else if(!backStack.length&&backPushed){backSkip=true;backPushed=false;window.history.back();}
+}
+window.addEventListener("popstate",()=>{
+  if(backSkip){backSkip=false;syncBack();return;}
+  backPushed=false; backStack[backStack.length-1]?.current(); setTimeout(syncBack,50);
+});
+function useBack(active,close){
+  const ref=useRef(close); ref.current=close;
+  useEffect(()=>{ if(!active)return; backStack.push(ref); setTimeout(syncBack,0); return ()=>{const i=backStack.indexOf(ref); if(i>=0)backStack.splice(i,1); setTimeout(syncBack,0);}; },[active]);
+}
 
 function Profile({session,userId,posts,onChanged,onCreate,onSignOut,setNotice,onAvatar,onBack,onMessage,savedIds,onUser,blocked,onMore,onUnblock}){
   const [follows,setFollows]=useState(null), [deleting,setDeleting]=useState(false);
@@ -24,16 +40,18 @@ function Profile({session,userId,posts,onChanged,onCreate,onSignOut,setNotice,on
   const [info,setInfo]=useState(null), [form,setForm]=useState(null), [busy,setBusy]=useState(false), [open,setOpen]=useState(null), [confirmDelete,setConfirmDelete]=useState(false);
   const [counts,setCounts]=useState({followers:0,following:0}), [view,setView]=useState("all");
   const mine=posts.filter(p=>p.user_id===uid);
-  async function load(){const {data,error}=await supabase.from("profiles").select("*").eq("id",uid).single(); if(error)setNotice(error.message); else {setInfo(data); if(own)onAvatar(data.avatar_url);}}
+  const [missing,setMissing]=useState(false);
+  useBack(!!open,()=>setOpen(null)); useBack(!!follows,()=>setFollows(null)); useBack(deleting,()=>setDeleting(false));
+  async function load(){const {data,error}=await supabase.from("profiles").select("*").eq("id",uid).single(); if(error){setMissing(true);setNotice("Could not load this profile.");} else {setInfo(data); if(own)onAvatar(data.avatar_url);}}
   async function loadFollowing(){ if(own)return; const {data}=await supabase.from("follows").select("follower_id").eq("follower_id",me).eq("following_id",uid); setFollowing(!!data?.length); }
-  async function toggleFollow(){ if(busy)return; setBusy(true); const {error}=following?await supabase.from("follows").delete().eq("follower_id",me).eq("following_id",uid):await supabase.from("follows").insert({follower_id:me,following_id:uid}); if(error&&error.code!=="23505")setNotice(error.message); await loadFollowing(); await loadCounts(); setBusy(false); }
+  async function toggleFollow(){ if(busy)return; setBusy(true); const {error}=following?await supabase.from("follows").delete().eq("follower_id",me).eq("following_id",uid):await supabase.from("follows").insert({follower_id:me,following_id:uid}); if(error&&error.code!=="23505")setNotice(error.code==="42501"?"You cannot follow this user.":error.message); await loadFollowing(); await loadCounts(); setBusy(false); }
   async function loadCounts(){const count=col=>supabase.from("follows").select("*",{count:"exact",head:true}).eq(col,uid); const [a,b]=await Promise.all([count("following_id"),count("follower_id")]); setCounts({followers:a.count||0,following:b.count||0});}
   async function share(){const text=`I am @${info.username} on Q. Join me: ${window.location.origin}`; try{ if(navigator.share)await navigator.share({text}); else {await navigator.clipboard.writeText(text); setNotice("Invite copied. Paste it to a friend.");} }catch(e){ if(e.name!=="AbortError")setNotice(text); }}
   useEffect(()=>{load();loadCounts();loadFollowing();},[uid]);
   async function save(e){
     e.preventDefault(); if(busy)return;
     const username=form.username.trim().toLowerCase();
-    if(!/^[a-z0-9_.]{3,30}$/.test(username)){setNotice("Username: 3-30 characters, only a-z, 0-9, _ and .");return;}
+    if(username!==info.username&&!/^[a-z0-9_.]{3,30}$/.test(username)){setNotice("Username: 3-30 characters, only a-z, 0-9, _ and .");return;}
     setBusy(true);
     const {error}=await supabase.from("profiles").update({username,display_name:form.display_name.trim(),bio:form.bio.trim()}).eq("id",uid);
     setBusy(false);
@@ -66,7 +84,7 @@ function Profile({session,userId,posts,onChanged,onCreate,onSignOut,setNotice,on
     } finally { setBusy(false); }
   }
   const shown=view==="saved"?posts.filter(p=>savedIds.includes(p.id)):view==="video"?mine.filter(p=>isVideo(p.image)):mine;
-  if(!info) return <div className="empty">Loading profile...</div>;
+  if(!info) return <div className="empty" style={{textAlign:"center",padding:40}}>{missing?<><p>This profile is not available.</p><button className="primary" onClick={onBack}>Go home</button></>:"Loading profile..."}</div>;
   const field={width:"100%",padding:12,margin:"6px 0",background:"#101014",border:"1px solid #383840",borderRadius:8,color:"white"};
   const soft={background:"#1b1b20",borderRadius:9,padding:"10px 14px",fontWeight:700};
   return <section style={{maxWidth:620,margin:"0 auto"}}>
@@ -136,13 +154,15 @@ function Chat({session,partner,onOpen,onClose,onProfile,setNotice,blocked}){
   }
   async function loadThread(){
     const {data,error}=await supabase.from("messages").select("*").or(`and(sender_id.eq.${me},receiver_id.eq.${pid}),and(sender_id.eq.${pid},receiver_id.eq.${me})`).order("created_at",{ascending:false}).limit(100);
-    if(!error)setList(data.reverse());
+    if(error)return;
+    setList(data.reverse());
+    await supabase.from("notifications").update({is_read:true}).eq("user_id",me).eq("actor_id",pid).eq("kind","message").eq("is_read",false);
   }
   useEffect(()=>{
     setList(null); setText("");
     const refresh=pid?loadThread:loadPeople;
     refresh();
-    const channel=supabase.channel("chat-"+me).on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"},refresh).subscribe();
+    const channel=supabase.channel(`chat-${me}-${pid||"list"}-${Date.now()}`).on("postgres_changes",{event:"INSERT",schema:"public",table:"messages"},refresh).subscribe();
     const timer=setInterval(refresh,5000);
     return ()=>{clearInterval(timer); supabase.removeChannel(channel);};
   },[pid,me]);
@@ -201,12 +221,15 @@ function StoryViewer({group,me,onClose,onNext,onDelete,onProfile}){
   const prev=()=>setI(Math.max(0,i-1));
   useEffect(()=>{ setDone(0); setConfirm(false); },[item.id]);
   useEffect(()=>{ if(video||confirm)return; const start=Date.now()-done*5000; const t=setInterval(()=>{const p=(Date.now()-start)/5000; if(p>=1){clearInterval(t);next();} else setDone(p);},50); return ()=>clearInterval(t); },[item.id,confirm]);
-  const mine=group.user.id===me;
+  const mine=group.user.id===me, clip=useRef(null);
+  useBack(true,onClose);
+  // Some phones refuse sound without a tap; play muted then
+  useEffect(()=>{ const v=clip.current; if(!v)return; if(confirm){v.pause();return;} v.play().catch(()=>{v.muted=true; v.play().catch(()=>{});}); },[item.id,confirm]);
   return <div style={{position:"fixed",inset:0,zIndex:60,background:"#000",display:"flex",flexDirection:"column",maxWidth:700,margin:"0 auto"}}>
     <div style={{display:"flex",gap:4,padding:"10px 10px 0"}}>{group.items.map((x,n)=><div key={x.id} style={{flex:1,height:3,background:"#444",borderRadius:2,overflow:"hidden"}}><div style={{height:"100%",background:"#fff",width:n<i?"100%":n===i?done*100+"%":"0%"}}/></div>)}</div>
     <div style={{display:"flex",alignItems:"center",gap:10,padding:10}}><button onClick={()=>onProfile(group.user.id)} style={{display:"flex",gap:10,alignItems:"center"}}><Face u={group.user} size={34}/><b>{mine?"Your story":group.user.username}</b></button><small className="muted">{new Date(item.created_at).toLocaleTimeString([],{hour:"numeric",minute:"2-digit"})}</small><button onClick={onClose} aria-label="Close story" style={{marginLeft:"auto"}}><X/></button></div>
     <div style={{flex:1,minHeight:0,position:"relative",display:"grid",placeItems:"center"}}>
-      {video?<video key={item.id} src={item.media_url} autoPlay playsInline onEnded={next} onTimeUpdate={e=>setDone(e.target.currentTime/(e.target.duration||1))} style={{width:"100%",height:"100%",objectFit:"contain",position:"absolute"}}/>:<img key={item.id} src={item.media_url} alt="Story" style={{width:"100%",height:"100%",objectFit:"contain",position:"absolute"}}/>}
+      {video?<video ref={clip} key={item.id} src={item.media_url} playsInline onEnded={next} onTimeUpdate={e=>setDone(e.target.currentTime/(e.target.duration||1))} style={{width:"100%",height:"100%",objectFit:"contain",position:"absolute"}}/>:<img key={item.id} src={item.media_url} alt="Story" style={{width:"100%",height:"100%",objectFit:"contain",position:"absolute"}}/>}
       <button aria-label="Previous" onClick={prev} style={{position:"absolute",left:0,top:0,bottom:0,width:"35%"}}/>
       <button aria-label="Next story" onClick={next} style={{position:"absolute",right:0,top:0,bottom:0,width:"65%"}}/>
     </div>
@@ -251,8 +274,8 @@ function Stories({session,avatar,onProfile,setNotice}){
   const at=order.findIndex(g=>g.user.id===open);
   return <div className="stories">
     <div className="story" style={{position:"relative"}}>
-      {own?<button onClick={()=>setOpen(me)} className="story-ring" aria-label="View your story"><div style={{overflow:"hidden"}}><Face u={{avatar_url:avatar,username:"You"}} size={50}/></div></button>:<label className="story-ring own" style={{cursor:"pointer"}}><div style={{overflow:"hidden"}}><Face u={{avatar_url:avatar,username:"You"}} size={50}/></div><input type="file" accept="image/*,video/*" hidden onChange={add}/></label>}
-      <label aria-label="Add story" style={{position:"absolute",top:42,right:0,width:22,height:22,borderRadius:"50%",background:"#8b5cf6",border:"2px solid #09090b",display:"grid",placeItems:"center",fontSize:16,cursor:"pointer"}}>+<input type="file" accept="image/*,video/*" hidden onChange={add}/></label>
+      {own?<button onClick={()=>setOpen(me)} className="story-ring" aria-label="View your story"><div style={{overflow:"hidden"}}><Face u={{avatar_url:avatar,username:"You"}} size={50}/></div></button>:<label className="story-ring own" style={{cursor:"pointer"}}><div style={{overflow:"hidden"}}><Face u={{avatar_url:avatar,username:"You"}} size={50}/></div><input type="file" hidden onChange={add}/></label>}
+      <label aria-label="Add story" style={{position:"absolute",top:42,right:0,width:22,height:22,borderRadius:"50%",background:"#8b5cf6",border:"2px solid #09090b",display:"grid",placeItems:"center",fontSize:16,cursor:"pointer"}}>+<input type="file" hidden onChange={add}/></label>
       <span>{busy?"Uploading...":"Your story"}</span>
     </div>
     {others.map(g=><button key={g.user.id} className="story" onClick={()=>setOpen(g.user.id)}><div className="story-ring"><div style={{overflow:"hidden"}}><Face u={g.user} size={50}/></div></div><span>{g.user.username}</span></button>)}
@@ -261,10 +284,12 @@ function Stories({session,avatar,onProfile,setNotice}){
 }
 
 function Reel({p,muted,onMute,liked,onLike,onComment,onUser,onShare,onMore}){
-  const ref=useRef(null);
+  const ref=useRef(null), [stopped,setStopped]=useState(true);
+  const tap=()=>{const v=ref.current; if(v.paused)v.play().catch(()=>{}); else onMute();};
   useEffect(()=>{ const v=ref.current; if(!v)return; const o=new IntersectionObserver(([e])=>{ if(e.intersectionRatio>=.6)v.play().catch(()=>{}); else v.pause(); },{threshold:[0,.6]}); o.observe(v); return ()=>o.disconnect(); },[]);
   return <div style={{height:"100%",scrollSnapAlign:"start",scrollSnapStop:"always",position:"relative",background:"#000"}}>
-    <video ref={ref} src={p.image} loop muted={muted} playsInline preload="metadata" onClick={onMute} style={{width:"100%",height:"100%",objectFit:"contain"}}/>
+    <video ref={ref} src={p.image} loop muted={muted} playsInline preload="metadata" onClick={tap} onPlay={()=>setStopped(false)} onPause={()=>setStopped(true)} style={{width:"100%",height:"100%",objectFit:"contain"}}/>
+    {stopped&&<button aria-label="Play" onClick={tap} style={{position:"absolute",left:"calc(50% - 32px)",top:"calc(50% - 32px)",width:64,height:64,borderRadius:"50%",background:"#0008",display:"grid",placeItems:"center"}}><Play size={30} fill="#fff"/></button>}
     <div style={{position:"absolute",left:12,right:70,bottom:14,textShadow:"0 1px 4px #000",fontSize:14}}><button onClick={()=>onUser(p.user_id)} style={{display:"flex",gap:8,alignItems:"center",marginBottom:6}}><Face u={{avatar_url:p.profiles?.avatar_url,username:p.user}} size={34}/><b>{p.user}</b></button><div style={{overflowWrap:"anywhere"}}>{p.caption}</div></div>
     <div style={{position:"absolute",right:10,bottom:18,display:"flex",flexDirection:"column",gap:18,alignItems:"center",fontSize:12,textShadow:"0 1px 4px #000"}}>
       <button aria-label="Like" className={liked?"liked":""} onClick={()=>onLike(p)}><Heart size={30} fill={liked?"currentColor":"none"}/><div style={{color:"#fff"}}>{p.likes||0}</div></button>
@@ -310,7 +335,7 @@ const PRIVACY_URL="/?page=privacy";
 const PRIVACY=[
   ["What Q collects","Your email address and password (the password is stored in scrambled form by our login provider). Your username, name, bio and profile photo. The photos, videos, captions, stories, comments and messages you send. Your likes, follows, saved posts, blocks and reports."],
   ["How it is used","Only to run the app: to log you in, show your content, deliver messages and notifications, and review reports. Q does not sell your data and does not show ads."],
-  ["Who can see it","Your profile, posts and comments are public. Stories are shown in the app to logged-in users for 24 hours. Photo and video files can be opened by anyone who has their link. The file of an expired story stays stored until you delete your account. Messages are visible to you and the person you send them to. They are not end-to-end encrypted, so the app operator can access them on the server."],
+  ["Who can see it","Your profile, posts, comments, likes and follows are public. Stories are shown in the app to logged-in users for 24 hours. Photo and video files can be opened by anyone who has their link. The file of an expired story stays stored until you delete your account. Messages are visible to you and the person you send them to. They are not end-to-end encrypted, so the app operator can access them on the server."],
   ["Services Q uses","Supabase stores accounts, data and files. Vercel hosts the website. Google Fonts supplies the fonts. These services may receive technical details such as your IP address."],
   ["Deleting your data","Open your Profile and tap Delete account. This removes your account, profile, posts, stories, comments, likes, messages and uploaded files. It cannot be undone."],
   ["Age","You must be 13 or older to use Q."],
@@ -356,7 +381,7 @@ function DeleteAccount({uid,onClose,onDone,setNotice}){
 }
 
 export default function App(){
-  const [session,setSession]=useState(null), [mode,setMode]=useState("login"), [email,setEmail]=useState(""), [password,setPassword]=useState("");
+  const [ready,setReady]=useState(false), [session,setSession]=useState(null), [mode,setMode]=useState("login"), [email,setEmail]=useState(""), [password,setPassword]=useState("");
   const [tab,setTab]=useState("Home"), [posts,setPosts]=useState([]), [liked,setLiked]=useState([]), [saved,setSaved]=useState([]);
   const [caption,setCaption]=useState(""), [file,setFile]=useState(null), [showCreate,setShowCreate]=useState(false), [comment,setComment]=useState("");
   const [activePost,setActivePost]=useState(null), [viewUser,setViewUser]=useState(null), [chatWith,setChatWith]=useState(null), [people,setPeople]=useState([]), [comments,setComments]=useState(null), [drafts,setDrafts]=useState({}), [notice,setNotice]=useState(""), [profile,setProfile]=useState("q_user"), [search,setSearch]=useState("");
@@ -366,11 +391,20 @@ export default function App(){
   useEffect(()=>()=>{ if(preview)URL.revokeObjectURL(preview); },[preview]);
   function pickFile(e){const f=e.target.files?.[0]; e.target.value=""; if(!f)return; if(!MEDIA_TYPES[f.type]){setNotice("Use a JPG, PNG, WEBP or GIF photo, or an MP4, WEBM or MOV video.");return;} if(f.size>50*1024*1024){setNotice("File must be 50 MB or smaller.");return;} setFile(f);}
   const [recovery,setRecovery]=useState(isRecoveryLink), [newPassword,setNewPassword]=useState("");
-  useEffect(()=>{ if(!supabase)return; supabase.auth.getSession().then(({data})=>setSession(data.session)); const {data:{subscription}}=supabase.auth.onAuthStateChange((e,s)=>{setSession(s); if(e==="PASSWORD_RECOVERY")setRecovery(true);}); return ()=>subscription.unsubscribe(); },[]);
+  useEffect(()=>{ if(!supabase)return; supabase.auth.getSession().then(({data})=>setSession(data.session)).finally(()=>setReady(true)); const {data:{subscription}}=supabase.auth.onAuthStateChange((e,s)=>{setSession(s); if(e==="PASSWORD_RECOVERY")setRecovery(true); if(e==="SIGNED_OUT"){setTab("Home");setViewUser(null);setChatWith(null);setActivePost(null);setMenu(null);setShowCreate(false);setPosts([]);setDrafts({});setSearch("");setCaption("");setFile(null);setPassword("");setNotice("");setMode("login");}}); return ()=>subscription.unsubscribe(); },[]);
   useEffect(()=>{ if(session){loadPosts();loadLikes();} else setLiked([]); },[session?.user?.id]);
   const likeBusy=useRef(new Set()), sending=useRef(false);
+  useBack(tab!=="Home",()=>{setViewUser(null);setTab("Home");});
+  useBack(tab==="Messages"&&!!chatWith,()=>setChatWith(null));
+  useBack(showCreate,()=>setShowCreate(false));
+  useBack(!!activePost,()=>setActivePost(null));
+  useEffect(()=>{ if(!notice||!session)return; const t=setTimeout(()=>setNotice(""),4000); return ()=>clearTimeout(t); },[notice,session?.user?.id]);
+  // Fresh posts when moving between screens or returning to the app
+  useEffect(()=>{ if(!session)return; if(tab==="Home"||tab==="Reels"||tab==="Explore"){loadPosts();loadLikes();} },[tab]);
+  useEffect(()=>{ if(!session)return; const back=()=>{ if(document.visibilityState==="visible"){loadPosts();loadLikes();} }; document.addEventListener("visibilitychange",back); return ()=>document.removeEventListener("visibilitychange",back); },[session?.user?.id]);
   const [unread,setUnread]=useState(0);
   const [blocked,setBlocked]=useState([]), [menu,setMenu]=useState(null);
+  useBack(!!menu,()=>setMenu(null));
   async function loadBlocked(){const {data,error}=await supabase.from("blocks").select("blocked_id").eq("blocker_id",session.user.id); if(!error)setBlocked(data.map(x=>x.blocked_id));}
   useEffect(()=>{ if(session)loadBlocked(); else setBlocked([]); },[session?.user?.id]);
   async function blockUser(id){
@@ -410,8 +444,8 @@ export default function App(){
   async function loadUnread(){const {count,error}=await supabase.from("notifications").select("*",{count:"exact",head:true}).eq("user_id",session.user.id).eq("is_read",false); if(!error)setUnread(count||0);}
   useEffect(()=>{ if(!session){setUnread(0);return;} loadUnread(); const timer=setInterval(loadUnread,10000); return ()=>clearInterval(timer); },[session?.user?.id]);
   async function loadLikes(){const {data,error}=await supabase.from("likes").select("post_id").eq("user_id",session.user.id); if(!error)setLiked(data.map(l=>l.post_id));}
-  async function loadPosts(){ const {data,error}=await supabase.from("posts").select("*, profiles(username, display_name, avatar_url), comments(count)").order("created_at",{ascending:false}); if(!error&&data)setPosts(data.map(p=>({...p,avatar:p.profiles?.avatar_url?<img src={p.profiles.avatar_url} alt="" style={{width:"100%",height:"100%",borderRadius:"50%",objectFit:"cover"}}/>:null,user:p.profiles?.username||"user",name:p.profiles?.display_name||"Q User",image:p.image_url,caption:p.caption,likes:p.likes_count||0,comments:p.comments?.[0]?.count||0}))); }
-  async function auth(e){e.preventDefault(); if(!supabase){setNotice("Connect Supabase first — see README.md.");return;} const fn=mode==="signup"?supabase.auth.signUp({email,password}):supabase.auth.signInWithPassword({email,password}); const {error}=await fn; setNotice(error?.message||"Check your email if confirmation is enabled.");}
+  async function loadPosts(){ const {data,error}=await supabase.from("posts").select("*, profiles(username, display_name, avatar_url), comments(count)").order("created_at",{ascending:false}); if(error)setNotice("Could not load posts. Check your internet."); if(!error&&data)setPosts(data.map(p=>({...p,avatar:p.profiles?.avatar_url?<img src={p.profiles.avatar_url} alt="" style={{width:"100%",height:"100%",borderRadius:"50%",objectFit:"cover"}}/>:null,user:p.profiles?.username||"user",name:p.profiles?.display_name||"Q User",image:p.image_url,caption:p.caption,likes:p.likes_count||0,comments:p.comments?.[0]?.count||0}))); }
+  async function auth(e){e.preventDefault(); if(!supabase){setNotice("Connect Supabase first — see README.md.");return;} const fn=mode==="signup"?supabase.auth.signUp({email,password}):supabase.auth.signInWithPassword({email,password}); const {data,error}=await fn; setNotice(error?.message||(mode==="signup"&&!data.session?"Check your email to confirm your account, then log in.":""));}
   useEffect(()=>{ if(linkError)setNotice(linkError); },[]);
   function switchMode(m){setNotice("");setMode(m);}
   async function sendReset(e){e.preventDefault(); const {error}=await supabase.auth.resetPasswordForEmail(email,{redirectTo:window.location.origin}); setNotice(error?.message||"If this email has an account, a reset link has been sent. Check your inbox and spam.");}
@@ -463,28 +497,29 @@ export default function App(){
   const username=session?.user?.email?.split("@")[0]||"q_user";
   const nav=[["Home",Home],["Search",Search],["Explore",Compass],["Reels",Play],["Messages",Send],["Notifications",Bell],["Create",PlusSquare],["Profile",UserRound]];
   if(new URLSearchParams(window.location.search).get("page")==="privacy") return <Privacy/>;
+  if(!ready) return <div className="auth-page"><div className="brand big">Q<span>.</span></div></div>;
   if(recovery && session) return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Set a new password</p><form onSubmit={savePassword}><input type="password" placeholder="New password (min 6 characters)" autoComplete="new-password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} required minLength="6"/><button className="primary full">Save password</button></form>{notice&&<p className="notice">{notice}</p>}</div></div>;
   if(!session && supabase && mode==="forgot") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Reset your password</p><form onSubmit={sendReset}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><button className="primary full">Send reset link</button></form><p className="muted small"><a onClick={()=>switchMode("login")}>Back to log in</a></p>{notice&&<p className="notice">{notice}</p>}</div></div>;
-  if(!session && supabase && mode!=="guest") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Share your world. Find your people.</p><form onSubmit={auth}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><input type="password" placeholder="Password (min 6 characters)" value={password} onChange={e=>setPassword(e.target.value)} required minLength="6"/><button className="primary full">{mode==="signup"?"Create account":"Log in"}</button></form>{mode==="login"&&<p className="muted small"><a onClick={()=>switchMode("forgot")}>Forgot password?</a></p>}<p className="muted small">{mode==="signup"?"Already have an account?":"Don't have an account?"} <a onClick={()=>setMode(mode==="signup"?"login":"signup")}>{mode==="signup"?"Log in":"Sign up"}</a></p><p className="muted tiny">By continuing, you agree to our <a href={PRIVACY_URL}>Privacy Policy</a>. You must be 13 or older.</p>{notice&&<p className="notice">{notice}</p>}</div></div>;
+  if(!session && supabase && mode!=="guest") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Share your world. Find your people.</p><form onSubmit={auth}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><input type="password" placeholder="Password (min 6 characters)" value={password} onChange={e=>setPassword(e.target.value)} required minLength="6"/><button className="primary full">{mode==="signup"?"Create account":"Log in"}</button></form>{mode==="login"&&<p className="muted small"><a onClick={()=>switchMode("forgot")}>Forgot password?</a></p>}<p className="muted small">{mode==="signup"?"Already have an account?":"Don't have an account?"} <a onClick={()=>switchMode(mode==="signup"?"login":"signup")}>{mode==="signup"?"Log in":"Sign up"}</a></p><p className="muted tiny">By continuing, you agree to our <a href={PRIVACY_URL}>Privacy Policy</a>. You must be 13 or older.</p>{notice&&<p className="notice">{notice}</p>}</div></div>;
   return <div className="app-shell">
-    <aside className="sidebar"><div className="brand">Q<span>.</span></div><div className="nav-list">{nav.map(([label,Icon])=><button key={label} className={"nav-item "+(tab===label?"selected":"")} onClick={()=>label==="Create"?setShowCreate(true):(setViewUser(null),setTab(label))}><Icon size={22}/><span>{label}</span></button>)}</div><button className="nav-item more"><Menu size={22}/><span>More</span></button>{session&&<button className="nav-item logout" onClick={signOut}><LogOut size={20}/><span>Log out</span></button>}</aside>
+    <aside className="sidebar"><div className="brand">Q<span>.</span></div><div className="nav-list">{nav.map(([label,Icon])=><button key={label} className={"nav-item "+(tab===label?"selected":"")} onClick={()=>label==="Create"?setShowCreate(true):(setViewUser(null),setTab(label))}><Icon size={22}/><span>{label}</span></button>)}</div><span className="more"/>{session&&<button className="nav-item logout" onClick={signOut}><LogOut size={20}/><span>Log out</span></button>}</aside>
     <main className="main">
       <header className="mobile-head"><div className="brand">Q<span>.</span></div><div className="head-actions"><button aria-label="Notifications" onClick={()=>setTab("Notifications")} style={{position:"relative"}}><Heart/>{unread>0&&<span style={{position:"absolute",top:-4,right:-6,minWidth:17,height:17,padding:"0 4px",borderRadius:9,background:"#ff4e78",color:"#fff",fontSize:10,fontWeight:800,display:"grid",placeItems:"center"}}>{unread>9?"9+":unread}</span>}</button><button onClick={()=>{setChatWith(null);setTab("Messages");}}><Send/></button></div></header>
       {tab==="Home"||tab==="Search"||tab==="Explore"? <div className="feed-layout"><section className="feed">
         {tab==="Home"&&session&&<Stories key={blocked.length} session={session} avatar={avatar} onProfile={openUser} setNotice={setNotice}/>}
         {tab!=="Home"&&<div className="searchbar"><Search size={18}/><input placeholder="Search people or captions" value={search} onChange={e=>setSearch(e.target.value)}/></div>}
         {tab!=="Home"&&people.filter(u=>!blocked.includes(u.id)).map(u=><button key={u.id} onClick={()=>openUser(u.id)} style={{display:"flex",gap:12,alignItems:"center",width:"100%",textAlign:"left",padding:"8px 0"}}><div className="avatar">{u.avatar_url?<img src={u.avatar_url} alt="" style={{width:"100%",height:"100%",borderRadius:"50%",objectFit:"cover"}}/>:u.username[0].toUpperCase()}</div><div><b>{u.username}</b><div className="muted small">{u.display_name}</div></div></button>)}
-        {filtered.map(p=><article className="post" key={p.id} id={"post-"+p.id} style={{scrollMarginTop:10}}><div className="post-head" onClick={()=>openUser(p.user_id)} style={{cursor:"pointer"}}><div className="avatar">{p.avatar||p.user?.[0]?.toUpperCase()||"Q"}</div><div className="post-user"><b>{p.user}</b><small>{p.location||"Q community"}</small></div><button className="icon-btn" aria-label="Post options" onClick={e=>{e.stopPropagation();openMenu(p);}}><MoreHorizontal/></button></div>{isVideo(p.image||p.image_url)?<video className="post-image" src={p.image||p.image_url} controls playsInline preload="metadata"/>:<img className="post-image" src={p.image||p.image_url} alt="Post" onDoubleClick={()=>toggleLike(p)}/>}<div className="post-actions"><div><button className={liked.includes(p.id)?"liked":""} onClick={()=>toggleLike(p)}><Heart fill={liked.includes(p.id)?"currentColor":"none"}/></button><button onClick={()=>openComments(p)}><MessageCircle/></button><button aria-label="Share post" onClick={()=>sharePost(p)}><Send/></button></div><button aria-label="Save post" onClick={()=>toggleSave(p)}><Bookmark fill={saved.includes(p.id)?"currentColor":"none"}/></button></div><div className="post-meta"><b>{p.likes||0} likes</b><p><b>{p.user}</b> {p.caption}</p><button className="comments-link" onClick={()=>openComments(p)}>View all {p.comments||0} comments</button><form className="add-comment" onSubmit={e=>sendComment(e,p)}><input placeholder="Add a comment..." maxLength="500" value={drafts[p.id]||""} onChange={e=>setDrafts(v=>({...v,[p.id]:e.target.value}))}/><button>Post</button></form></div></article>)}
+        {filtered.map(p=><article className="post" key={p.id} id={"post-"+p.id} style={{scrollMarginTop:10}}><div className="post-head" onClick={()=>openUser(p.user_id)} style={{cursor:"pointer"}}><div className="avatar">{p.avatar||p.user?.[0]?.toUpperCase()||"Q"}</div><div className="post-user"><b>{p.user}</b><small>{p.location||"Q community"}</small></div><button className="icon-btn" aria-label="Post options" onClick={e=>{e.stopPropagation();openMenu(p);}}><MoreHorizontal/></button></div>{isVideo(p.image||p.image_url)?<video className="post-image" src={p.image||p.image_url} controls playsInline preload="metadata"/>:<img className="post-image" src={p.image||p.image_url} alt="Post" onDoubleClick={()=>{if(!liked.includes(p.id))toggleLike(p);}}/>}<div className="post-actions"><div><button className={liked.includes(p.id)?"liked":""} onClick={()=>toggleLike(p)}><Heart fill={liked.includes(p.id)?"currentColor":"none"}/></button><button onClick={()=>openComments(p)}><MessageCircle/></button><button aria-label="Share post" onClick={()=>sharePost(p)}><Send/></button></div><button aria-label="Save post" onClick={()=>toggleSave(p)}><Bookmark fill={saved.includes(p.id)?"currentColor":"none"}/></button></div><div className="post-meta"><b>{p.likes||0} likes</b><p><b>{p.user}</b> {p.caption}</p><button className="comments-link" onClick={()=>openComments(p)}>View all {p.comments||0} comments</button><form className="add-comment" onSubmit={e=>sendComment(e,p)}><input placeholder="Add a comment..." maxLength="500" value={drafts[p.id]||""} onChange={e=>setDrafts(v=>({...v,[p.id]:e.target.value}))}/><button>Post</button></form></div></article>)}
         {filtered.length===0&&<div className="empty" style={{textAlign:"center",padding:40}}>{query?"No posts found.":"No posts yet. Create the first one!"}</div>}
       </section><aside className="right-rail"><div className="account-row"><div className="avatar big-avatar">Q</div><div><b>{username}</b><small>Welcome to Q</small></div><a onClick={()=>setTab("Profile")}>Profile</a></div><p className="footer-note"><a href={PRIVACY_URL}>Privacy</a><br/>© 2026 Q Social</p></aside></div>:tab==="Reels"?<Reels posts={posts} liked={liked} onLike={toggleLike} onComment={openComments} onUser={openUser} onShare={sharePost} onMore={openMenu}/>:tab==="Notifications"&&session?<Notifications session={session} posts={posts} onUser={openUser} onPost={p=>{setTab("Home");openComments(p);}} onChat={u=>{setChatWith(u);setTab("Messages");}} onSeen={()=>setUnread(0)} setNotice={setNotice}/>:tab==="Messages"&&session?<Chat key={blocked.length} blocked={blocked} session={session} partner={chatWith} onOpen={setChatWith} onClose={()=>setChatWith(null)} onProfile={id=>{setChatWith(null);openUser(id);}} setNotice={setNotice}/>:tab==="Profile"&&session?<Profile key={viewUser||"me"} userId={viewUser} onBack={()=>{setViewUser(null);setTab("Home");}} onMessage={u=>{setChatWith(u);setTab("Messages");}} session={session} posts={posts} onChanged={loadPosts} onCreate={()=>setShowCreate(true)} onSignOut={signOut} setNotice={setNotice} onAvatar={setAvatar} savedIds={saved} onUser={openUser} blocked={blocked} onMore={setMenu} onUnblock={unblockUser}/>:<section className="placeholder"><div className="placeholder-icon">{tab==="Reels"?<Play size={38}/>:tab==="Messages"?<Send size={38}/>:tab==="Profile"?<UserRound size={38}/>:tab==="Notifications"?<Bell size={38}/>:<Compass size={38}/>}</div><h2>{tab}</h2><p>{tab==="Reels"?"Short videos are part of the Q roadmap.":tab==="Messages"?"Private messaging is planned for the next build.":tab==="Profile"?"Your profile and posts will appear here.":tab==="Notifications"?"You're all caught up.": "Discover creators and communities on Q."}</p>{tab==="Profile"&&<button className="primary" onClick={()=>setShowCreate(true)}>Create your first post</button>}</section>}
     </main>
     <button className="mobile-create" onClick={()=>setShowCreate(true)}><PlusSquare/></button>
-    {showCreate&&<div className="overlay" onClick={()=>setShowCreate(false)}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><b>Create new post</b><button onClick={()=>setShowCreate(false)}><X/></button></div><div className="create-body"><div className="upload-icon"><ImagePlus size={42}/></div><h3>Share a moment</h3><p className="muted">Choose from your gallery (up to 50 MB).</p>{preview&&(file.type.startsWith("video/")?<video src={preview} controls playsInline style={{width:"100%",maxHeight:220}}/>:<img src={preview} alt="Preview" style={{width:"100%",maxHeight:220,objectFit:"contain"}}/>)}<div style={{display:"flex",gap:10,margin:"8px 0"}}><label className="primary full">Photo<input type="file" accept="image/*" onChange={pickFile} style={{display:"none"}}/></label><label className="primary full">Video<input type="file" accept="video/*" onChange={pickFile} style={{display:"none"}}/></label></div><textarea placeholder="Write a caption..." value={caption} onChange={e=>setCaption(e.target.value)}/><button className="primary full" onClick={publish} disabled={uploading}>{uploading?"Uploading...":"Share post"}</button></div></div></div>}
+    {showCreate&&<div className="overlay" onClick={()=>setShowCreate(false)}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><b>Create new post</b><button onClick={()=>setShowCreate(false)}><X/></button></div><div className="create-body"><div className="upload-icon"><ImagePlus size={42}/></div><h3>Share a moment</h3><p className="muted">Choose from your gallery (up to 50 MB).</p>{preview&&(file.type.startsWith("video/")?<video src={preview} controls playsInline style={{width:"100%",maxHeight:220}}/>:<img src={preview} alt="Preview" style={{width:"100%",maxHeight:220,objectFit:"contain"}}/>)}<div style={{display:"flex",gap:10,margin:"8px 0"}}><label className="primary full">Photo<input type="file" accept="image/*" onChange={pickFile} style={{display:"none"}}/></label><label className="primary full">Video<input type="file" accept="video/*" onChange={pickFile} style={{display:"none"}}/></label></div><textarea placeholder="Write a caption..." maxLength="2200" value={caption} onChange={e=>setCaption(e.target.value)}/><button className="primary full" onClick={publish} disabled={uploading}>{uploading?"Uploading...":"Share post"}</button></div></div></div>}
     {menu&&<ActionSheet target={menu} isBlocked={blocked.includes(menu.userId)} onClose={()=>setMenu(null)} onBlock={blockUser} onUnblock={unblockUser} setNotice={setNotice}/>}
     {activePost&&<div className="overlay" onClick={()=>setActivePost(null)}><div className="comment-modal" onClick={e=>e.stopPropagation()} style={{maxHeight:"80vh"}}><div className="modal-head"><b>Comments</b><button onClick={()=>setActivePost(null)}><X/></button></div>
       {activePost.user_id&&!comments?<div className="comment-empty">Loading...</div>:!comments?.list.length?<div className="comment-empty">Be the first to join the conversation.</div>:<div style={{flex:1,overflowY:"auto",padding:"8px 15px",fontSize:13}}>{comments.list.map(c=><div key={c.id} style={{display:"flex",gap:10,padding:"8px 0",alignItems:"flex-start"}}><div style={{flex:1,overflowWrap:"anywhere"}}><b>{c.profiles?.username||"user"}</b> {c.body}</div>{c.user_id===session?.user?.id&&<button className="muted" style={{fontSize:11}} onClick={()=>deleteComment(c)}>Delete</button>}</div>)}</div>}
       <form className="comment-compose" onSubmit={e=>sendComment(e,activePost)}><input placeholder="Add a comment..." maxLength="500" value={drafts[activePost.id]||""} onChange={e=>setDrafts(v=>({...v,[activePost.id]:e.target.value}))}/><button>Post</button></form></div></div>}
-    {notice&&<div className="toast" onClick={()=>setNotice("")}>{notice} <X size={14}/></div>}
+    {notice&&<div className="toast" style={{zIndex:70}} onClick={()=>setNotice("")}>{notice} <X size={14}/></div>}
     <nav className="bottom-nav">{[[Home,"Home"],[Compass,"Explore"],[PlusSquare,"Create"],[Play,"Reels"],[UserRound,"Profile"]].map(([I,l])=><button key={l} onClick={()=>l==="Create"?setShowCreate(true):(setViewUser(null),setTab(l))}>{l==="Profile"&&avatar?<img src={avatar} alt="Profile" style={{width:28,height:28,borderRadius:"50%",objectFit:"cover",border:tab==="Profile"?"2px solid #fff":"none"}}/>:<I size={23}/>}</button>)}</nav>
   </div>;
 }
