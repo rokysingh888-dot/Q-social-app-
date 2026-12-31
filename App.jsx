@@ -8,7 +8,7 @@ const isVideo = url => /\.(mp4|webm|mov)($|\?)/i.test(url||"");
 const mediaPath = url => (url||"").split("/storage/v1/object/public/post-media/")[1];
 
 function Profile({session,userId,posts,onChanged,onCreate,onSignOut,setNotice,onAvatar,onBack,onMessage,savedIds,onUser,blocked,onMore,onUnblock}){
-  const [follows,setFollows]=useState(null);
+  const [follows,setFollows]=useState(null), [deleting,setDeleting]=useState(false);
   async function openFollows(title){
     const followers=title==="Followers";
     setFollows({title,users:null});
@@ -105,6 +105,8 @@ function Profile({session,userId,posts,onChanged,onCreate,onSignOut,setNotice,on
         {open.user_id===me&&(confirmDelete?<div style={{display:"flex",gap:10}}><button style={{...soft,flex:1,color:"#ff4e78"}} onClick={removePost} disabled={busy}>{busy?"Deleting...":"Yes, delete"}</button><button style={soft} onClick={()=>setConfirmDelete(false)}>Keep</button></div>:<button style={{...soft,width:"100%",color:"#ff4e78"}} onClick={()=>setConfirmDelete(true)}>Delete post</button>)}
       </div>
     </div></div>}
+    {own&&<div style={{display:"flex",justifyContent:"space-between",marginTop:30,paddingTop:14,borderTop:"1px solid #29292e"}}><a href={PRIVACY_URL} className="muted small">Privacy Policy</a><button className="small" style={{color:"#ff4e78"}} onClick={()=>setDeleting(true)}>Delete account</button></div>}
+    {deleting&&<DeleteAccount uid={me} onClose={()=>setDeleting(false)} onDone={async()=>{await supabase.auth.signOut({scope:"local"}); window.location.replace("/");}} setNotice={setNotice}/>}
     {follows&&<div className="overlay" onClick={()=>setFollows(null)}><div className="modal" onClick={e=>e.stopPropagation()}>
       <div className="modal-head"><b>{follows.title}</b><button onClick={()=>setFollows(null)} aria-label="Close list"><X/></button></div>
       <div style={{padding:14,maxHeight:"60vh",overflowY:"auto"}}>{!follows.users?<p className="muted">Loading...</p>:!follows.users.length?<p className="muted">No one yet.</p>:follows.users.map(u=><button key={u.id} onClick={()=>{setFollows(null);onUser(u.id);}} style={{display:"flex",gap:12,alignItems:"center",width:"100%",textAlign:"left",padding:"8px 0"}}><Face u={u}/><div><b>{u.username}</b><div className="muted small">{u.display_name}</div></div></button>)}</div>
@@ -304,6 +306,55 @@ function ActionSheet({target,isBlocked,onClose,onBlock,onUnblock,setNotice}){
   </div></div>;
 }
 
+const PRIVACY_URL="/?page=privacy";
+const PRIVACY=[
+  ["What Q collects","Your email address and password (the password is stored in scrambled form by our login provider). Your username, name, bio and profile photo. The photos, videos, captions, stories, comments and messages you send. Your likes, follows, saved posts, blocks and reports."],
+  ["How it is used","Only to run the app: to log you in, show your content, deliver messages and notifications, and review reports. Q does not sell your data and does not show ads."],
+  ["Who can see it","Your profile, posts and comments are public. Stories are shown in the app to logged-in users for 24 hours. Photo and video files can be opened by anyone who has their link. The file of an expired story stays stored until you delete your account. Messages are visible to you and the person you send them to. They are not end-to-end encrypted, so the app operator can access them on the server."],
+  ["Services Q uses","Supabase stores accounts, data and files. Vercel hosts the website. Google Fonts supplies the fonts. These services may receive technical details such as your IP address."],
+  ["Deleting your data","Open your Profile and tap Delete account. This removes your account, profile, posts, stories, comments, likes, messages and uploaded files. It cannot be undone."],
+  ["Age","You must be 13 or older to use Q."],
+  ["Contact","Send a message in the app to @rokysingh888_9246."]
+];
+
+function Privacy(){
+  return <section style={{maxWidth:620,margin:"0 auto",padding:20,lineHeight:1.6}}>
+    <a href="/" style={{color:"#c5a2ff"}}>← Back to Q</a>
+    <h1>Privacy Policy</h1><p className="muted small">Last updated: 31 December 2026</p>
+    {PRIVACY.map(([h,t])=><div key={h}><h3 style={{marginBottom:4}}>{h}</h3><p style={{marginTop:0}}>{t}</p></div>)}
+  </section>;
+}
+
+function DeleteAccount({uid,onClose,onDone,setNotice}){
+  const [word,setWord]=useState(""), [busy,setBusy]=useState(false);
+  async function remove(e){
+    e.preventDefault(); if(busy||word.trim().toUpperCase()!=="DELETE")return; setBusy(true);
+    try{
+      for(let round=0;round<50;round++){
+        const {data,error}=await supabase.storage.from("post-media").list(uid,{limit:100});
+        if(error)throw error;
+        if(!data.length)break;
+        const res=await supabase.storage.from("post-media").remove(data.map(f=>`${uid}/${f.name}`));
+        if(res.error)throw res.error;
+        if(!res.data?.length)break;
+      }
+      const {error}=await supabase.rpc("delete_my_account");
+      if(error)throw error;
+      await onDone();
+    } catch(err){ setNotice(err.message); setBusy(false); }
+  }
+  return <div className="overlay" onClick={()=>!busy&&onClose()}><div className="modal" onClick={e=>e.stopPropagation()}>
+    <div className="modal-head"><b>Delete account</b></div>
+    <form onSubmit={remove} style={{padding:18}}>
+      <p style={{marginTop:0}}>This permanently removes your profile, posts, stories, messages and files. It cannot be undone.</p>
+      <p className="muted small">Type DELETE to confirm.</p>
+      <input value={word} onChange={e=>setWord(e.target.value)} placeholder="DELETE" autoCapitalize="characters" style={{width:"100%",padding:12,background:"#101014",border:"1px solid #383840",borderRadius:8,color:"white"}}/>
+      <button disabled={busy||word.trim().toUpperCase()!=="DELETE"} style={{width:"100%",padding:14,marginTop:12,color:"#ff4e78",fontWeight:800,opacity:word.trim().toUpperCase()==="DELETE"?1:.4}}>{busy?"Deleting...":"Delete my account forever"}</button>
+      <button type="button" onClick={onClose} disabled={busy} style={{width:"100%",padding:10}}>Cancel</button>
+    </form>
+  </div></div>;
+}
+
 export default function App(){
   const [session,setSession]=useState(null), [mode,setMode]=useState("login"), [email,setEmail]=useState(""), [password,setPassword]=useState("");
   const [tab,setTab]=useState("Home"), [posts,setPosts]=useState([]), [liked,setLiked]=useState([]), [saved,setSaved]=useState([]);
@@ -411,9 +462,10 @@ export default function App(){
   const filtered=useMemo(()=>posts.filter(p=>(p.caption||"").toLowerCase().includes(query)||(p.user||"").toLowerCase().includes(query)),[posts,query]);
   const username=session?.user?.email?.split("@")[0]||"q_user";
   const nav=[["Home",Home],["Search",Search],["Explore",Compass],["Reels",Play],["Messages",Send],["Notifications",Bell],["Create",PlusSquare],["Profile",UserRound]];
+  if(new URLSearchParams(window.location.search).get("page")==="privacy") return <Privacy/>;
   if(recovery && session) return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Set a new password</p><form onSubmit={savePassword}><input type="password" placeholder="New password (min 6 characters)" autoComplete="new-password" value={newPassword} onChange={e=>setNewPassword(e.target.value)} required minLength="6"/><button className="primary full">Save password</button></form>{notice&&<p className="notice">{notice}</p>}</div></div>;
   if(!session && supabase && mode==="forgot") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Reset your password</p><form onSubmit={sendReset}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><button className="primary full">Send reset link</button></form><p className="muted small"><a onClick={()=>switchMode("login")}>Back to log in</a></p>{notice&&<p className="notice">{notice}</p>}</div></div>;
-  if(!session && supabase && mode!=="guest") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Share your world. Find your people.</p><form onSubmit={auth}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><input type="password" placeholder="Password (min 6 characters)" value={password} onChange={e=>setPassword(e.target.value)} required minLength="6"/><button className="primary full">{mode==="signup"?"Create account":"Log in"}</button></form>{mode==="login"&&<p className="muted small"><a onClick={()=>switchMode("forgot")}>Forgot password?</a></p>}<p className="muted small">{mode==="signup"?"Already have an account?":"Don't have an account?"} <a onClick={()=>setMode(mode==="signup"?"login":"signup")}>{mode==="signup"?"Log in":"Sign up"}</a></p><p className="muted tiny">By continuing, you agree to Q's community guidelines.</p>{notice&&<p className="notice">{notice}</p>}</div></div>;
+  if(!session && supabase && mode!=="guest") return <div className="auth-page"><div className="auth-card"><div className="brand big">Q<span>.</span></div><p className="muted">Share your world. Find your people.</p><form onSubmit={auth}><input type="email" placeholder="Email address" value={email} onChange={e=>setEmail(e.target.value)} required/><input type="password" placeholder="Password (min 6 characters)" value={password} onChange={e=>setPassword(e.target.value)} required minLength="6"/><button className="primary full">{mode==="signup"?"Create account":"Log in"}</button></form>{mode==="login"&&<p className="muted small"><a onClick={()=>switchMode("forgot")}>Forgot password?</a></p>}<p className="muted small">{mode==="signup"?"Already have an account?":"Don't have an account?"} <a onClick={()=>setMode(mode==="signup"?"login":"signup")}>{mode==="signup"?"Log in":"Sign up"}</a></p><p className="muted tiny">By continuing, you agree to our <a href={PRIVACY_URL}>Privacy Policy</a>. You must be 13 or older.</p>{notice&&<p className="notice">{notice}</p>}</div></div>;
   return <div className="app-shell">
     <aside className="sidebar"><div className="brand">Q<span>.</span></div><div className="nav-list">{nav.map(([label,Icon])=><button key={label} className={"nav-item "+(tab===label?"selected":"")} onClick={()=>label==="Create"?setShowCreate(true):(setViewUser(null),setTab(label))}><Icon size={22}/><span>{label}</span></button>)}</div><button className="nav-item more"><Menu size={22}/><span>More</span></button>{session&&<button className="nav-item logout" onClick={signOut}><LogOut size={20}/><span>Log out</span></button>}</aside>
     <main className="main">
@@ -424,7 +476,7 @@ export default function App(){
         {tab!=="Home"&&people.filter(u=>!blocked.includes(u.id)).map(u=><button key={u.id} onClick={()=>openUser(u.id)} style={{display:"flex",gap:12,alignItems:"center",width:"100%",textAlign:"left",padding:"8px 0"}}><div className="avatar">{u.avatar_url?<img src={u.avatar_url} alt="" style={{width:"100%",height:"100%",borderRadius:"50%",objectFit:"cover"}}/>:u.username[0].toUpperCase()}</div><div><b>{u.username}</b><div className="muted small">{u.display_name}</div></div></button>)}
         {filtered.map(p=><article className="post" key={p.id} id={"post-"+p.id} style={{scrollMarginTop:10}}><div className="post-head" onClick={()=>openUser(p.user_id)} style={{cursor:"pointer"}}><div className="avatar">{p.avatar||p.user?.[0]?.toUpperCase()||"Q"}</div><div className="post-user"><b>{p.user}</b><small>{p.location||"Q community"}</small></div><button className="icon-btn" aria-label="Post options" onClick={e=>{e.stopPropagation();openMenu(p);}}><MoreHorizontal/></button></div>{isVideo(p.image||p.image_url)?<video className="post-image" src={p.image||p.image_url} controls playsInline preload="metadata"/>:<img className="post-image" src={p.image||p.image_url} alt="Post" onDoubleClick={()=>toggleLike(p)}/>}<div className="post-actions"><div><button className={liked.includes(p.id)?"liked":""} onClick={()=>toggleLike(p)}><Heart fill={liked.includes(p.id)?"currentColor":"none"}/></button><button onClick={()=>openComments(p)}><MessageCircle/></button><button aria-label="Share post" onClick={()=>sharePost(p)}><Send/></button></div><button aria-label="Save post" onClick={()=>toggleSave(p)}><Bookmark fill={saved.includes(p.id)?"currentColor":"none"}/></button></div><div className="post-meta"><b>{p.likes||0} likes</b><p><b>{p.user}</b> {p.caption}</p><button className="comments-link" onClick={()=>openComments(p)}>View all {p.comments||0} comments</button><form className="add-comment" onSubmit={e=>sendComment(e,p)}><input placeholder="Add a comment..." maxLength="500" value={drafts[p.id]||""} onChange={e=>setDrafts(v=>({...v,[p.id]:e.target.value}))}/><button>Post</button></form></div></article>)}
         {filtered.length===0&&<div className="empty" style={{textAlign:"center",padding:40}}>{query?"No posts found.":"No posts yet. Create the first one!"}</div>}
-      </section><aside className="right-rail"><div className="account-row"><div className="avatar big-avatar">Q</div><div><b>{username}</b><small>Welcome to Q</small></div><a onClick={()=>setTab("Profile")}>Profile</a></div><p className="footer-note">About · Help · Privacy · Terms<br/>© 2026 Q Social</p></aside></div>:tab==="Reels"?<Reels posts={posts} liked={liked} onLike={toggleLike} onComment={openComments} onUser={openUser} onShare={sharePost} onMore={openMenu}/>:tab==="Notifications"&&session?<Notifications session={session} posts={posts} onUser={openUser} onPost={p=>{setTab("Home");openComments(p);}} onChat={u=>{setChatWith(u);setTab("Messages");}} onSeen={()=>setUnread(0)} setNotice={setNotice}/>:tab==="Messages"&&session?<Chat key={blocked.length} blocked={blocked} session={session} partner={chatWith} onOpen={setChatWith} onClose={()=>setChatWith(null)} onProfile={id=>{setChatWith(null);openUser(id);}} setNotice={setNotice}/>:tab==="Profile"&&session?<Profile key={viewUser||"me"} userId={viewUser} onBack={()=>{setViewUser(null);setTab("Home");}} onMessage={u=>{setChatWith(u);setTab("Messages");}} session={session} posts={posts} onChanged={loadPosts} onCreate={()=>setShowCreate(true)} onSignOut={signOut} setNotice={setNotice} onAvatar={setAvatar} savedIds={saved} onUser={openUser} blocked={blocked} onMore={setMenu} onUnblock={unblockUser}/>:<section className="placeholder"><div className="placeholder-icon">{tab==="Reels"?<Play size={38}/>:tab==="Messages"?<Send size={38}/>:tab==="Profile"?<UserRound size={38}/>:tab==="Notifications"?<Bell size={38}/>:<Compass size={38}/>}</div><h2>{tab}</h2><p>{tab==="Reels"?"Short videos are part of the Q roadmap.":tab==="Messages"?"Private messaging is planned for the next build.":tab==="Profile"?"Your profile and posts will appear here.":tab==="Notifications"?"You're all caught up.": "Discover creators and communities on Q."}</p>{tab==="Profile"&&<button className="primary" onClick={()=>setShowCreate(true)}>Create your first post</button>}</section>}
+      </section><aside className="right-rail"><div className="account-row"><div className="avatar big-avatar">Q</div><div><b>{username}</b><small>Welcome to Q</small></div><a onClick={()=>setTab("Profile")}>Profile</a></div><p className="footer-note"><a href={PRIVACY_URL}>Privacy</a><br/>© 2026 Q Social</p></aside></div>:tab==="Reels"?<Reels posts={posts} liked={liked} onLike={toggleLike} onComment={openComments} onUser={openUser} onShare={sharePost} onMore={openMenu}/>:tab==="Notifications"&&session?<Notifications session={session} posts={posts} onUser={openUser} onPost={p=>{setTab("Home");openComments(p);}} onChat={u=>{setChatWith(u);setTab("Messages");}} onSeen={()=>setUnread(0)} setNotice={setNotice}/>:tab==="Messages"&&session?<Chat key={blocked.length} blocked={blocked} session={session} partner={chatWith} onOpen={setChatWith} onClose={()=>setChatWith(null)} onProfile={id=>{setChatWith(null);openUser(id);}} setNotice={setNotice}/>:tab==="Profile"&&session?<Profile key={viewUser||"me"} userId={viewUser} onBack={()=>{setViewUser(null);setTab("Home");}} onMessage={u=>{setChatWith(u);setTab("Messages");}} session={session} posts={posts} onChanged={loadPosts} onCreate={()=>setShowCreate(true)} onSignOut={signOut} setNotice={setNotice} onAvatar={setAvatar} savedIds={saved} onUser={openUser} blocked={blocked} onMore={setMenu} onUnblock={unblockUser}/>:<section className="placeholder"><div className="placeholder-icon">{tab==="Reels"?<Play size={38}/>:tab==="Messages"?<Send size={38}/>:tab==="Profile"?<UserRound size={38}/>:tab==="Notifications"?<Bell size={38}/>:<Compass size={38}/>}</div><h2>{tab}</h2><p>{tab==="Reels"?"Short videos are part of the Q roadmap.":tab==="Messages"?"Private messaging is planned for the next build.":tab==="Profile"?"Your profile and posts will appear here.":tab==="Notifications"?"You're all caught up.": "Discover creators and communities on Q."}</p>{tab==="Profile"&&<button className="primary" onClick={()=>setShowCreate(true)}>Create your first post</button>}</section>}
     </main>
     <button className="mobile-create" onClick={()=>setShowCreate(true)}><PlusSquare/></button>
     {showCreate&&<div className="overlay" onClick={()=>setShowCreate(false)}><div className="modal" onClick={e=>e.stopPropagation()}><div className="modal-head"><b>Create new post</b><button onClick={()=>setShowCreate(false)}><X/></button></div><div className="create-body"><div className="upload-icon"><ImagePlus size={42}/></div><h3>Share a moment</h3><p className="muted">Choose from your gallery (up to 50 MB).</p>{preview&&(file.type.startsWith("video/")?<video src={preview} controls playsInline style={{width:"100%",maxHeight:220}}/>:<img src={preview} alt="Preview" style={{width:"100%",maxHeight:220,objectFit:"contain"}}/>)}<div style={{display:"flex",gap:10,margin:"8px 0"}}><label className="primary full">Photo<input type="file" accept="image/*" onChange={pickFile} style={{display:"none"}}/></label><label className="primary full">Video<input type="file" accept="video/*" onChange={pickFile} style={{display:"none"}}/></label></div><textarea placeholder="Write a caption..." value={caption} onChange={e=>setCaption(e.target.value)}/><button className="primary full" onClick={publish} disabled={uploading}>{uploading?"Uploading...":"Share post"}</button></div></div></div>}
