@@ -314,7 +314,7 @@ const PRIVACY=[
   ["Services Q uses","Supabase stores accounts, data and files. Vercel hosts the website. Google Fonts supplies the fonts. These services may receive technical details such as your IP address."],
   ["Deleting your data","Open your Profile and tap Delete account. This removes your account, profile, posts, stories, comments, likes, messages and uploaded files. It cannot be undone."],
   ["Age","You must be 13 or older to use Q."],
-  ["Contact","Send a message in the app to @rokysingh888_9246."]
+  ["Contact","Email rokysingh888@gmail.com, or send a message in the app to @rokysingh888_9246."]
 ];
 
 function Privacy(){
